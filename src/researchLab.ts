@@ -196,8 +196,34 @@ const TRADE_CFGS: TradeCfg[] = [
   // ══ v14: ТС «e1» — «особый вход по 0.85» (только BTC+ETH): Справедливая цена σ120с, edge<0, 180-240с, ask 0.70-0.80; покупка, только когда цена дойдёт до 0.85 (как «Особые новые условия» на странице). Цели дня нет.
   {
     name: "e1", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "ТС e1: СЦ σ120с, edge<0, 180-240с, сигнал ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
-    size: 1.65, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.85, exact: true, sizeRefPrice: 0.85, cap: EN_CAP,
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.85, exact: true, sizeRefPrice: 0.85, cap: EN_CAP,
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum", // v14: только BTC+ETH — на SOL/XRP биржа отвергает подпись ордера («invalid POLY_1271 signature»)
+  },
+  // ══ v21: коллектив из 6 ТС (как на странице, «одна сделка на рынок» выключена): МЭЙН = e1 (0.85), остальные пять ниже. Все РЕАЛЬНЫЕ, ставка $1 на ТС.
+  {
+    name: "c1", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c1: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.85, exact: true, sizeRefPrice: 0.85, cap: enCapOf(0.85),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  },
+  {
+    name: "c2", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "Коллектив К6 · c2: СЦ σ120с, edge<0, 180-240с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  },
+  {
+    name: "c3", idea: "fair1", combo: "edge <0 / 60-120с / 0.70-0.80", label: "Коллектив К6 · c3: СЦ σ60с, edge<0, 60-120с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  },
+  {
+    name: "c4", idea: "fair2", combo: "edge 6%+ / 30-60с / 0.70-0.80", label: "Коллектив К6 · c4: СЦ σ120с, edge 6%+, 30-60с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  },
+  {
+    name: "c5", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c5: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
   },
   // ══ v19: два БУМАЖНЫХ замера (реальных денег нет) — найдены «перебором коллективов» на странице: проверка на новых днях. Живут рядом с e1, ничего не трогают.
   {
@@ -214,6 +240,13 @@ const TRADE_CFGS: TradeCfg[] = [
 /** v6: стратегии по имени, «все» или имени группы (например «kol»). */
 const pickCfgs = (n: string): TradeCfg[] => (n === "все" ? TRADE_CFGS : TRADE_CFGS.filter((c) => c.name === n || (c.group !== undefined && c.group === n)));
 const cfgFor = (idea: string, combo: string): TradeCfg | undefined => TRADE_CFGS.find((c) => c.idea === idea && (c.combo === undefined || c.combo === combo));
+/** v21: ТС с «особым входом» могут делить одну ячейку (одна идея+условия) на разных уровнях цены (например 0.82 и 0.85): сигнал получают все; для остальных ТС поведение прежнее (одна ТС на ячейку). */
+const cfgsFor = (idea: string, combo: string): TradeCfg[] => {
+  const f = cfgFor(idea, combo);
+  if (f === undefined) return [];
+  if (f.entryPx === undefined) return [f];
+  return [f, ...TRADE_CFGS.filter((c) => c !== f && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
+};
 // v5.5 «Вход после дна» для ячейки fair2 «edge <0 / 60-120с / 0.80-0.85»: после сигнала НЕ покупаем сразу, а ждём — bid токена падает до low, потом возвращается до buy — и тогда покупаем по ask
 // (как «Вход после дна» на странице: упала до 75, отросла до 80 — купить). Стопа нет: держим до конца. Цены меняются командой «лаб дно 75 80».
 const DIP = { on: true, low: 75, buy: 80, shares: 5, minLeft: 15, spread: 3 };
@@ -3463,8 +3496,7 @@ class ResearchLab {
           level: Math.max(0.01, Math.round(ask * (1 - PAPER_STOP.pct) * 100) / 100),
         });
       }
-      const tcfg = cfgFor(idea, combo);
-      if (tcfg !== undefined) {
+      for (const tcfg of cfgsFor(idea, combo)) {
         // дополнительное условие входа стратегии (считается один раз, в момент первого срабатывания ячейки — так же, как в статистике страницы)
         let pass = true;
         if (tcfg.filter) {
