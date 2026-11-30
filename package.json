@@ -20,6 +20,10 @@
     "viem": "^2.55.19",
     "ws": "^8.21.3"
   },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "dejavu-fonts-ttf": "^2.37.3"
+  },
   "devDependencies": {
     "@types/node": "^20.11.30",
     "@types/ws": "^8.18.1",
