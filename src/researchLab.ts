@@ -4220,8 +4220,12 @@ class ResearchLab {
     if (!this.tjDirty) return;
     try {
       const cut = Date.now() - TJ_KEEP_MS;
-      let arr = [...this.tj.values()].filter((c) => c.created >= cut);
-      if (arr.length > TJ_MAX) arr = arr.sort((a, b) => a.created - b.created).slice(arr.length - TJ_MAX);
+      const cutB = Date.now() - TJ_BOUGHT_KEEP_MS;
+      let arr = [...this.tj.values()].filter((c) => c.created >= cut || (c.st === "bought" && c.created >= cutB));
+      const rest = arr.filter((c) => !(c.st === "bought" && c.created < cut));
+      if (rest.length > TJ_MAX) { const drop = new Set(rest.sort((a, b) => a.created - b.created).slice(0, rest.length - TJ_MAX)); arr = arr.filter((c) => !drop.has(c)); }
+      // старые купленные (старше 72 ч) оставляем только с нужными для итогов полями
+      arr = arr.map((c) => c.st === "bought" && c.created < cut ? ({ k: c.k, cfg: c.cfg, coin: c.coin, side: c.side, slug: c.slug, close: c.close, sig: c.sig, sigPx: c.sigPx, want: c.want, st: c.st, at: c.at, px: c.px, sh: c.sh, usd: c.usd, won: c.won, pnl: c.pnl, created: c.created } as Tj) : c);
       if (arr.length !== this.tj.size) { this.tj.clear(); for (const c of arr) this.tj.set(c.k, c); }
       fs.writeFileSync(TJ_FILE, JSON.stringify(arr));
       this.tjDirty = false;
@@ -4241,6 +4245,26 @@ class ResearchLab {
     }
     hours = Math.max(1, Math.min(72, hours));
     return tjFormat([...this.tj.values()], { cfg, hours, all, now: Date.now() });
+  }
+
+  /** v22: «лаб итог [вчера|24ч]» — картинка с итогом дня по журналу сделок (только чтение). */
+  async dayReportParts(arg: string): Promise<{ png: Buffer | null; text: string; caption: string }> {
+    const a = arg.trim().toLowerCase();
+    const mDays = /^(\d{1,3})\s*(д|дн|дня|дней|день|d|days?)$/.exec(a);
+    const range: DayRange = /^(вчера|yesterday)$/.test(a) ? "yesterday" : /^(24|24ч|24h|сутки)$/.test(a) ? "24h"
+      : /^(неделя|неделю|week|нед)$/.test(a) ? 7 : /^(месяц|month|мес)$/.test(a) ? 30 : mDays ? Math.max(1, Math.min(60, Number(mDays[1]))) : "today";
+    const rep = buildDayRep([...this.tj.values()], TRADE_CFGS, range, Date.now());
+    return { png: await dayRepPng(rep), text: dayRepText(rep), caption: `${rep.title} · ${dm(rep.pnl)}` };
+  }
+
+  /** v24: сырой отчёт для таймеров (утренний итог, тревога по просадке). */
+  dayRepRaw(range: DayRange): DayRep { return buildDayRep([...this.tj.values()], TRADE_CFGS, range, Date.now()); }
+  /** v24: «лаб дни [N]» — картинка «день за днём» (зелёные/красные). */
+  async daysReportParts(arg: string): Promise<{ png: Buffer | null; text: string; caption: string }> {
+    const m = /(\d{1,3})/.exec(arg);
+    const n = /недел/.test(arg) ? 7 : /месяц/.test(arg) ? 30 : m ? Math.max(2, Math.min(60, Number(m[1]))) : 30;
+    const rep = buildDaysRep([...this.tj.values()], TRADE_CFGS, n, Date.now());
+    return { png: await daysPng(rep), text: daysText(rep), caption: `ДНИ · ${dm(rep.total)}` };
   }
 
   private paperBuy(idea: string, market: CryptoUpDownMarket, side: "Up" | "Down", e: LabEntry, ratio: number | null, cfgIn?: TradeCfg, extra?: string): void {
@@ -6390,6 +6414,8 @@ class ResearchLab {
       "лаб страница — страница-разбор файлом: все идеи и ячейки, чем победы отличаются от поражений (без периода — всё время; можно: «лаб страница 24ч», «3д», «7д», «30д», «15», «btc»)",
       "лаб объем — ставки торговых стратегий LAB; «лаб объем bot7b0 6», «лаб объем fair2 5», «лаб объем все 5»",
       "лаб лимитки — бумажная проверка идей про прострелы по живому стакану: «лаб лимитки», «лаб лимитки C01», «лаб лимитки сброс»",
+      "лаб дни — картинка «день за днём» (зелёные/красные дни, лучший/худший): «лаб дни», «лаб дни 14», «лаб дни неделя»",
+      "лаб итог — картинка с итогом дня: прибыль, график, по ТС, что не купили и почему; «лаб итог вчера», «лаб итог 24ч», «лаб итог 2д / 3д / неделя / месяц / 10д»",
       "лаб сделки — журнал сделок для сверки со страницей: во сколько купили, что не купили (цена убежала / ошибка биржи), что не дошло до цены; «лаб сделки e1», «лаб сделки e1 12ч», «лаб сделки все» (с пропусками по фильтрам)",
       "лаб бэкап — копия данных и настроек в Telegram прямо сейчас (когда нет тома Railway; сама делается каждые 3 часа). Перед деплоем: «лаб бэкап»",
       "лаб минимум — бесплатно: какой минимальный размер ордера объявляет биржа",
@@ -6753,12 +6779,377 @@ const SHADOW_PX = Number(process.env.LAB_SHADOW_PX ?? "0.87"); // v18: тене�
 const TJ_FILE = path.resolve(path.dirname(LIVE_CFG_FILE), "lab-trades-log.json");
 const TJ_KEEP_MS = 72 * 3600_000;
 const TJ_MAX = 4000;
+const TJ_BOUGHT_KEEP_MS = Number(process.env.LAB_TJ_DAYS ?? "35") * 86400_000; // v23: купленные сделки (для «лаб итог неделя/месяц») храним дольше, в сокращённом виде
 const TJ_TZ = Number(process.env.LAB_TZ_HOURS ?? "7"); // часовой пояс для времени в «лаб сделки» (по умолчанию Бангкок, UTC+7)
 
 function tjTime(ms: number): string {
   return new Date(ms + TJ_TZ * 3600_000).toISOString().slice(11, 19);
 }
 const tjMoney = (x: number): string => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed(2)}`;
+
+// ───── v22: «лаб итог» — картинка с итогом дня (деньги, график, по ТС, что пропущено и почему) ─────
+// Только читает журнал сделок (Tj), ничего не меняет в торговле. Картинка рисуется библиотекой @napi-rs/canvas (необязательная зависимость):
+// если её нет или рисование упало — приходит короткий текст.
+interface DayRep {
+  title: string; sub: string; from: number; to: number;
+  pnl: number; n: number; wins: number; losses: number; pending: number; avgPx: number;
+  perCfg: { name: string; pnl: number; n: number; wins: number; losses: number }[];
+  series: { t: number; v: number }[];
+  peak: { t: number; v: number } | null; trough: { t: number; v: number } | null;
+  skips: { label: string; n: number; wp: number }[];
+  skipN: number;
+  // v24: бот против страницы, разрез по монетам и сторонам
+  pg: { page: number; bot: number; slip: number; parts: { label: string; wp: number }[] } | null;
+  byCoin: { label: string; pnl: number; n: number; wins: number; losses: number }[];
+  bySide: { label: string; pnl: number; n: number; wins: number; losses: number }[];
+}
+const DAYREP_SKIPS: { st: TjSt; label: string }[] = [
+  { st: "nohit", label: "цена не дошла до уровня входа" },
+  { st: "miss", label: "цена дошла, но ask выше потолка" },
+  { st: "failed", label: "биржа отказала в заявке" },
+  { st: "limit", label: "лимит открытых позиций" },
+];
+type DayRange = "today" | "yesterday" | "24h" | number; // число — столько календарных суток (UTC), включая сегодня
+function buildDayRep(cards: Tj[], cfgs: TradeCfg[], range: DayRange, now: number): DayRep {
+  const dayMs = 86400_000, d0 = Math.floor(now / dayMs) * dayMs;
+  const from = range === "24h" ? now - dayMs : range === "yesterday" ? d0 - dayMs : typeof range === "number" ? d0 - (range - 1) * dayMs : d0;
+  const to = range === "yesterday" ? d0 : now;
+  const hh = (ms: number): string => new Date(ms + TJ_TZ * 3600_000).toISOString().slice(11, 16);
+  const dd = (ms: number): string => { const x = new Date(ms + TJ_TZ * 3600_000).toISOString(); return `${x.slice(8, 10)}.${x.slice(5, 7)}`; };
+  const realNames = new Set(cfgs.filter((c) => !c.paper && c.on).map((c) => c.name));
+  const list = cards.filter((c) => c.sig >= from && c.sig < to && realNames.has(c.cfg));
+  const bought = list.filter((c) => c.st === "bought");
+  const settled = bought.filter((c) => c.pnl !== undefined);
+  const perMap = new Map<string, { name: string; pnl: number; n: number; wins: number; losses: number }>();
+  for (const c of bought) {
+    const r = perMap.get(c.cfg) ?? { name: c.cfg, pnl: 0, n: 0, wins: 0, losses: 0 };
+    r.n++;
+    if (c.pnl !== undefined) { r.pnl += c.pnl; if (c.pnl > 0) r.wins++; else r.losses++; }
+    perMap.set(c.cfg, r);
+  }
+  const wins = settled.filter((c) => (c.pnl as number) > 0).length;
+  const sorted = [...settled].sort((a, b) => a.close - b.close);
+  const series: { t: number; v: number }[] = [{ t: from, v: 0 }];
+  let cum = 0, peak: { t: number; v: number } | null = null, trough: { t: number; v: number } | null = null;
+  for (const c of sorted) {
+    cum += c.pnl as number; series.push({ t: c.close, v: cum });
+    if (!peak || cum > peak.v) peak = { t: c.close, v: cum };
+    if (!trough || cum < trough.v) trough = { t: c.close, v: cum };
+  }
+  const skips = DAYREP_SKIPS.map((s) => {
+    const x = list.filter((c) => c.st === s.st);
+    return { label: s.label, n: x.length, wp: x.reduce((a, c) => a + (c.wp ?? 0), 0) };
+  }).filter((s) => s.n > 0);
+  const px = bought.filter((c) => c.px !== undefined);
+  // v24: «страница бы» = все сделки по уровню входа (как на странице) без проскальзывания и пропусков
+  let pageBought = 0, botSum = 0;
+  for (const c of settled) {
+    const cf = cfgs.find((x) => x.name === c.cfg); if (!cf) continue;
+    const ppx = c.want ?? c.sigPx; if (!(ppx > 0)) continue;
+    const sh = sharesOf(cf, ppx);
+    pageBought += c.won ? sh * (1 - ppx) : -sh * ppx; botSum += c.pnl as number;
+  }
+  const pgParts = DAYREP_SKIPS.filter((x) => x.st !== "nohit").map((x) => ({ label: x.label, wp: list.filter((c) => c.st === x.st && c.wp !== undefined).reduce((a, c) => a + (c.wp as number), 0), n: list.filter((c) => c.st === x.st && c.wp !== undefined).length })).filter((x) => x.n > 0);
+  const pagePnl = pageBought + pgParts.reduce((a, x) => a + x.wp, 0);
+  const pg = settled.length ? { page: pagePnl, bot: botSum, slip: pageBought - botSum, parts: pgParts.map((x) => ({ label: x.label, wp: x.wp })) } : null;
+  const grp = (key: (c: Tj) => string): { label: string; pnl: number; n: number; wins: number; losses: number }[] => {
+    const m = new Map<string, { label: string; pnl: number; n: number; wins: number; losses: number }>();
+    for (const c of settled) { const k = key(c); const r = m.get(k) ?? { label: k, pnl: 0, n: 0, wins: 0, losses: 0 }; r.n++; r.pnl += c.pnl as number; if ((c.pnl as number) > 0) r.wins++; else r.losses++; m.set(k, r); }
+    return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
+  };
+  return {
+    title: typeof range === "number" ? (range === 7 ? "ИТОГ ЗА НЕДЕЛЮ" : range === 30 ? "ИТОГ ЗА МЕСЯЦ" : `ИТОГ ЗА ${range} ${range % 10 === 1 && range !== 11 ? "ДЕНЬ" : range % 10 >= 2 && range % 10 <= 4 && (range < 10 || range > 20) ? "ДНЯ" : "ДНЕЙ"}`) : range === "24h" ? "ИТОГ ЗА 24 ЧАСА" : `ИТОГ ДНЯ ${dd(from + 3600_000 * 0)}`,
+    sub: typeof range === "number" ? `${dd(from)} – ${dd(to)} (сутки по UTC)${from < now - 72 * 3600_000 ? " · «не купили» — только за последние 3 дня" : ""}` : range === "24h" ? `${dd(from)} ${hh(from)} – ${dd(to)} ${hh(to)} (время ${TJ_TZ >= 0 ? "+" : ""}${TJ_TZ} ч)` : `сутки по UTC · данные на ${hh(to)} (время ${TJ_TZ >= 0 ? "+" : ""}${TJ_TZ} ч)`,
+    from, to, pnl: cum, n: bought.length, wins, losses: settled.length - wins, pending: bought.length - settled.length,
+    avgPx: px.length ? px.reduce((a, c) => a + (c.px as number), 0) / px.length : 0,
+    perCfg: [...perMap.values()].sort((a, b) => b.pnl - a.pnl),
+    series, peak, trough, skips, skipN: skips.reduce((a, s) => a + s.n, 0),
+    pg, byCoin: grp((c) => c.coin), bySide: grp((c) => (c.side === "Up" ? "Up (вверх)" : "Down (вниз)")),
+  };
+}
+const dm = (x: number): string => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed(2)}`;
+function dayRepText(r: DayRep): string {
+  const wr = r.wins + r.losses > 0 ? Math.round((r.wins / (r.wins + r.losses)) * 100) : 0;
+  const lines = [`📊 ${r.title}`, r.sub, ``, `Итог ${dm(r.pnl)} · куплено ${r.n}: ${r.wins} побед / ${r.losses} проигр. (${wr}%)${r.pending ? `, ещё идёт ${r.pending}` : ""} · ср. цена ${r.avgPx ? r.avgPx.toFixed(3) : "—"}`];
+  if (r.pg) lines.push(``, `Страница бы: ${dm(r.pg.page)} · бот: ${dm(r.pg.bot)}${r.pg.page > 0.005 ? ` (${Math.round((r.pg.bot / r.pg.page) * 100)}%)` : ""}`);
+  if (r.byCoin.length || r.bySide.length) lines.push(`Монеты/стороны: ` + [...r.byCoin, ...r.bySide].map((g) => `${g.label} ${dm(g.pnl)} (${g.n})`).join(" · "));
+  if (r.perCfg.length) lines.push(``, `По ТС: ` + r.perCfg.map((c) => `${c.name} ${dm(c.pnl)} (${c.n})`).join(" · "));
+  if (r.skips.length) { lines.push(``, `Не купили: ${r.skipN}`); for (const s of r.skips) lines.push(` • ${s.label}: ${s.n} (если бы купили: ${dm(s.wp)})`); }
+  return lines.join("\n");
+}
+let dayFontsReady: string | null = null;
+async function dayRepPng(r: DayRep): Promise<Buffer | null> {
+  try {
+    const modName = "@napi-rs/canvas";
+    const mod: any = await import(modName);
+    const { createCanvas, GlobalFonts } = mod;
+    if (dayFontsReady === null) {
+      dayFontsReady = "";
+      const dirs = [path.resolve(process.cwd(), "node_modules/dejavu-fonts-ttf/ttf"), "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts/TTF"];
+      // шрифт из пакета dejavu-fonts-ttf: ищем файл в его папке (раскладка папок может отличаться)
+      const walk = (d: string, depth: number): void => {
+        if (depth > 3) return;
+        try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) { if (e.name === "ttf" || depth < 2) { dirs.unshift(path.join(d, e.name)); walk(path.join(d, e.name), depth + 1); } } } } catch { /* нет папки */ }
+      };
+      walk(path.resolve(process.cwd(), "node_modules/dejavu-fonts-ttf"), 0);
+      for (const d of dirs) {
+        const reg = path.join(d, "DejaVuSans.ttf"), bold = path.join(d, "DejaVuSans-Bold.ttf");
+        if (fs.existsSync(reg)) { GlobalFonts.registerFromPath(reg, "LabSans"); if (fs.existsSync(bold)) GlobalFonts.registerFromPath(bold, "LabSans"); dayFontsReady = "LabSans"; break; }
+      }
+    }
+    const F = dayFontsReady ? "LabSans" : "sans-serif";
+    const W = 1080, PAD = 48;
+    const nCfg = r.perCfg.length, nSk = r.skips.length;
+    const hasPg = !!r.pg && r.n > 0, nGrp = r.byCoin.length + r.bySide.length;
+    const H = 150 + 190 + 150 + 440 + (hasPg ? 200 : 0) + (nGrp ? 150 : 0) + (nCfg ? 90 + nCfg * 62 : 0) + (nSk ? 90 + nSk * 62 : 0) + 60;
+    const cv = createCanvas(W, H), ctx = cv.getContext("2d");
+    const C = { bg: "#0f141b", card: "#18202b", line: "#2a3441", text: "#e8eef6", mut: "#8b99ab", up: "#2fd27a", dn: "#ff5d5d", blue: "#6aa0ff" };
+    const rr = (x: number, y: number, w: number, h: number, rad0: number): void => {
+      const rad = Math.max(0, Math.min(rad0, w / 2, h / 2));
+      ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.arcTo(x + w, y, x + w, y + h, rad); ctx.arcTo(x + w, y + h, x, y + h, rad); ctx.arcTo(x, y + h, x, y, rad); ctx.arcTo(x, y, x + w, y, rad); ctx.closePath();
+    };
+    const txt = (s: string, x: number, y: number, size: number, color: string, bold = false, align: "left" | "right" | "center" = "left"): void => {
+      ctx.font = `${bold ? "bold " : ""}${size}px ${F}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = "alphabetic"; ctx.fillText(s, x, y);
+    };
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    let y = 0;
+    // шапка
+    txt(r.title, PAD, 78, 44, C.text, true);
+    txt(r.sub, PAD, 118, 24, C.mut);
+    y = 150;
+    // главный итог
+    const up = r.pnl >= 0, col = up ? C.up : C.dn;
+    ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 170, 24); ctx.fill();
+    ctx.fillStyle = col; rr(PAD, y, 10, 170, 5); ctx.fill();
+    txt(dm(r.pnl), PAD + 44, y + 100, 92, col, true);
+    const wr = r.wins + r.losses > 0 ? Math.round((r.wins / (r.wins + r.losses)) * 100) : 0;
+    txt(`куплено ${r.n} · побед ${r.wins} · проигрышей ${r.losses}`, PAD + 46, y + 142, 26, C.mut);
+    y += 190;
+    // плитки
+    const tiles: [string, string, string][] = [
+      ["Побед", r.wins + r.losses > 0 ? `${wr}%` : "—", r.wins + r.losses === 0 ? C.text : wr >= 85 ? C.up : wr >= 75 ? C.text : C.dn],
+      ["Ср. цена входа", r.avgPx ? r.avgPx.toFixed(3) : "—", C.text],
+      [r.to - r.from > 30 * 3600_000 ? "Дно периода" : "Дно дня", r.trough && r.trough.v < 0 ? dm(r.trough.v) : "$0", r.trough && r.trough.v < -3 ? C.dn : C.text],
+      ["Не купили", `${r.skipN}`, C.text],
+    ];
+    const tw = (W - 2 * PAD - 3 * 16) / 4;
+    tiles.forEach((t, i) => {
+      const x = PAD + i * (tw + 16);
+      ctx.fillStyle = C.card; rr(x, y, tw, 120, 20); ctx.fill();
+      txt(t[0], x + 20, y + 38, 21, C.mut);
+      txt(t[1], x + 20, y + 90, t[1].length > 11 ? 26 : 38, t[2], true);
+    });
+    y += 140;
+    // v24: бот против страницы
+    if (hasPg && r.pg) {
+      const g = r.pg;
+      ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 180, 24); ctx.fill();
+      txt("Бот и страница", PAD + 28, y + 42, 26, C.text, true);
+      const pc = g.page > 0.005 ? Math.round((g.bot / g.page) * 100) : null;
+      txt(`страница: ${dm(g.page)}`, PAD + 28, y + 88, 30, C.mut, true);
+      txt(`бот: ${dm(g.bot)}${pc !== null ? ` · ${pc}% от страницы` : ""}`, PAD + 28, y + 128, 30, g.bot >= 0 ? C.up : C.dn, true);
+      const why: string[] = [];
+      if (Math.abs(g.slip) >= 0.005) why.push(`вход дороже ${dm(-g.slip)}`);
+      for (const p of g.parts) if (Math.abs(p.wp) >= 0.005) why.push(`${p.label} ${dm(p.wp)}`.replace("цена дошла, но ask выше потолка", "ask выше потолка").replace("лимит открытых позиций", "лимит позиций").replace("биржа отказала в заявке", "отказ биржи"));
+      txt(why.length ? `упущено: ${why.join(" · ")}` : "расхождений нет", PAD + 28, y + 166, 18, C.mut);
+      y += 200;
+    }
+    // v24: по монетам и сторонам
+    if (nGrp) {
+      const gs = [...r.byCoin, ...r.bySide];
+      const gw2 = (W - 2 * PAD - (gs.length - 1) * 16) / gs.length;
+      gs.forEach((g, i) => {
+        const x = PAD + i * (gw2 + 16), c2 = g.pnl >= 0 ? C.up : C.dn;
+        ctx.fillStyle = C.card; rr(x, y, gw2, 130, 20); ctx.fill();
+        txt(g.label, x + 18, y + 36, 21, C.mut);
+        txt(dm(g.pnl), x + 18, y + 80, 32, c2, true);
+        const w2 = g.wins + g.losses > 0 ? Math.round((g.wins / (g.wins + g.losses)) * 100) : 0;
+        txt(`${g.n} сд · ${w2}%`, x + 18, y + 114, 19, C.mut);
+      });
+      y += 150;
+    }
+    // график
+    ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 420, 24); ctx.fill();
+    txt("Накопленная прибыль", PAD + 28, y + 46, 26, C.text, true);
+    const gx = PAD + 100, gy = y + 80, gw = W - 2 * PAD - 140, gh = 270;
+    const pts = r.series.length > 1 ? r.series : [{ t: r.from, v: 0 }, { t: r.to, v: 0 }];
+    let lo = Math.min(0, ...pts.map((p) => p.v)), hi = Math.max(0, ...pts.map((p) => p.v));
+    if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+    const padv = (hi - lo) * 0.08; hi += padv; if (lo < 0) lo -= padv;
+    const t0 = r.from, t1 = Math.max(r.to, pts[pts.length - 1].t);
+    const X = (t: number): number => gx + ((t - t0) / Math.max(1, t1 - t0)) * gw;
+    const Y = (v: number): number => gy + gh - ((v - lo) / (hi - lo)) * gh;
+    // сетка по значениям
+    const step = [0.5, 1, 2, 5, 10, 20, 50, 100].find((s) => (hi - lo) / s <= 5) ?? 200;
+    ctx.lineWidth = 1;
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+      ctx.strokeStyle = Math.abs(v) < 1e-9 ? "#4a586b" : C.line; ctx.beginPath(); ctx.moveTo(gx, Y(v)); ctx.lineTo(gx + gw, Y(v)); ctx.stroke();
+      txt(Math.abs(v) < 1e-9 ? "$0" : `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(step < 1 ? 1 : 0)}`, gx - 12, Y(v) + 7, 19, C.mut, false, "right");
+    }
+    // подписи часов
+    const span = (t1 - t0) / 3600_000, tzo = TJ_TZ * 3600_000;
+    if (span > 30) { // несколько суток — подписи по дням
+      const dsp = Math.max(1, Math.ceil(span / 24 / 7)) * 24 * 3600_000;
+      for (let t = Math.ceil((t0 + tzo) / dsp) * dsp - tzo; t <= t1; t += dsp) {
+        const x = new Date(t + tzo).toISOString();
+        txt(`${x.slice(8, 10)}.${x.slice(5, 7)}`, X(t), gy + gh + 30, 19, C.mut, false, "center");
+      }
+    } else {
+      const hs = span <= 6 ? 1 : span <= 14 ? 2 : span <= 26 ? 4 : 6;
+      for (let t = Math.ceil((t0 + tzo) / (hs * 3600_000)) * hs * 3600_000 - tzo; t <= t1; t += hs * 3600_000) {
+        txt(new Date(t + tzo).toISOString().slice(11, 16), X(t), gy + gh + 30, 19, C.mut, false, "center");
+      }
+    }
+    // линия (ступеньками по сделкам)
+    ctx.save(); ctx.beginPath(); ctx.rect(gx, gy - 4, gw, gh + 8); ctx.clip();
+    const lineCol = r.pnl >= 0 ? C.up : C.dn;
+    ctx.beginPath(); ctx.moveTo(X(pts[0].t), Y(0));
+    for (const p of pts) ctx.lineTo(X(p.t), Y(p.v));
+    ctx.lineTo(X(pts[pts.length - 1].t), Y(0)); ctx.closePath();
+    ctx.fillStyle = r.pnl >= 0 ? "rgba(47,210,122,0.16)" : "rgba(255,93,93,0.16)"; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(X(pts[0].t), Y(pts[0].v));
+    for (const p of pts) ctx.lineTo(X(p.t), Y(p.v));
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 4; ctx.lineJoin = "round"; ctx.stroke();
+    ctx.restore();
+    const last = pts[pts.length - 1];
+    ctx.fillStyle = lineCol; ctx.beginPath(); ctx.arc(X(last.t), Y(last.v), 8, 0, Math.PI * 2); ctx.fill();
+    if (r.peak && r.peak.v > 0 && r.series.length > 2) {
+      const px0 = X(r.peak.t), py0 = Y(r.peak.v);
+      ctx.fillStyle = C.mut; ctx.beginPath(); ctx.arc(px0, py0, 5, 0, Math.PI * 2); ctx.fill();
+      txt(`пик ${dm(r.peak.v)}`, Math.min(gx + gw - 60, Math.max(gx + 60, px0)), py0 - 16, 20, C.mut, false, "center");
+    }
+    if (r.series.length <= 1) txt("пока нет закрытых сделок", gx + gw / 2, gy + gh / 2 - 34, 26, C.mut, false, "center");
+    y += 440;
+    // по ТС
+    if (nCfg) {
+      txt("По ТС", PAD, y + 40, 30, C.text, true); y += 64;
+      const maxAbs = Math.max(0.01, ...r.perCfg.map((c) => Math.abs(c.pnl)));
+      const bx = PAD + 130, bw = 430;
+      for (const c of r.perCfg) {
+        txt(c.name, PAD, y + 36, 28, C.text, true);
+        ctx.fillStyle = C.card; rr(bx, y + 10, bw, 34, 17); ctx.fill();
+        const w = Math.max(6, (Math.abs(c.pnl) / maxAbs) * bw);
+        ctx.fillStyle = c.pnl >= 0 ? C.up : C.dn; rr(bx, y + 10, w, 34, 17); ctx.fill();
+        txt(dm(c.pnl), bx + bw + 24, y + 38, 28, c.pnl >= 0 ? C.up : C.dn, true);
+        const cw = c.wins + c.losses > 0 ? Math.round((c.wins / (c.wins + c.losses)) * 100) : 0;
+        txt(`${c.n} сд · ${cw}%`, W - PAD, y + 38, 22, C.mut, false, "right");
+        y += 62;
+      }
+      y += 26;
+    }
+    // что не купили и почему
+    if (nSk) {
+      txt(`Не купили: ${r.skipN}`, PAD, y + 40, 30, C.text, true);
+      txt("если бы купили:", W - PAD, y + 40, 20, C.mut, false, "right"); y += 64;
+      for (const s of r.skips) {
+        ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 52, 14); ctx.fill();
+        txt(`${s.n}`, PAD + 24, y + 36, 28, C.blue, true);
+        txt(s.label, PAD + 96, y + 36, 24, C.text);
+        txt(dm(s.wp), W - PAD - 24, y + 36, 26, s.wp >= 0 ? C.up : C.dn, true, "right");
+        y += 62;
+      }
+    }
+    const buf: Buffer = await cv.encode("png");
+    return buf;
+  } catch (err) {
+    console.error("[итог] не удалось нарисовать картинку:", (err as Error).message);
+    return null;
+  }
+}
+// ───── v24: «лаб дни» — день за днём ─────
+interface DaysRep { n: number; days: { t: number; pnl: number; n: number; wins: number; has: boolean }[]; total: number; green: number; red: number; best: { t: number; v: number } | null; worst: { t: number; v: number } | null; streak: number; streakGreen: boolean; }
+function buildDaysRep(cards: Tj[], cfgs: TradeCfg[], n: number, now: number): DaysRep {
+  const dayMs = 86400_000, d0 = Math.floor(now / dayMs) * dayMs;
+  const realNames = new Set(cfgs.filter((c) => !c.paper && c.on).map((c) => c.name));
+  const days: DaysRep["days"] = [];
+  for (let i = n - 1; i >= 0; i--) days.push({ t: d0 - i * dayMs, pnl: 0, n: 0, wins: 0, has: false });
+  for (const c of cards) {
+    if (c.st !== "bought" || c.pnl === undefined || !realNames.has(c.cfg)) continue;
+    const d = days[Math.floor((c.sig - (d0 - (n - 1) * dayMs)) / dayMs)];
+    if (!d) continue;
+    d.pnl += c.pnl; d.n++; d.has = true; if (c.pnl > 0) d.wins++;
+  }
+  const act = days.filter((d) => d.has);
+  let best: DaysRep["best"] = null, worst: DaysRep["worst"] = null;
+  for (const d of act) { if (!best || d.pnl > best.v) best = { t: d.t, v: d.pnl }; if (!worst || d.pnl < worst.v) worst = { t: d.t, v: d.pnl }; }
+  // серия подряд (с конца; сегодняшний неполный день не считаем, если он пустой)
+  let streak = 0, sg = true;
+  for (let i = act.length - 1; i >= 0; i--) { const g = act[i].pnl >= 0; if (i === act.length - 1) sg = g; if (g !== sg) break; streak++; }
+  return { n, days, total: act.reduce((a, d) => a + d.pnl, 0), green: act.filter((d) => d.pnl >= 0).length, red: act.filter((d) => d.pnl < 0).length, best, worst, streak, streakGreen: sg };
+}
+const dayLbl = (t: number): string => { const x = new Date(t).toISOString(); return `${x.slice(8, 10)}.${x.slice(5, 7)}`; };
+function daysText(r: DaysRep): string {
+  const l = [`📅 ДНИ (${r.n}) · итого ${dm(r.total)} · зелёных ${r.green}, красных ${r.red}`];
+  for (const d of r.days) if (d.has) l.push(`${dayLbl(d.t)}  ${dm(d.pnl)}  (${d.n} сд, ${Math.round((d.wins / d.n) * 100)}%)`);
+  if (l.length === 1) l.push("пока нет закрытых сделок в журнале");
+  return l.join("\n");
+}
+async function daysPng(r: DaysRep): Promise<Buffer | null> {
+  try {
+    const modName = "@napi-rs/canvas";
+    const mod: any = await import(modName);
+    // шрифты регистрируются при первой отрисовке итога; здесь — тот же семейство, если уже есть
+    if (dayFontsReady === null) { const probe = await dayRepPng(buildDayRep([], TRADE_CFGS, "today", Date.now())); void probe; }
+    const F = dayFontsReady ? "LabSans" : "sans-serif";
+    const W = 1080, PAD = 48, GAP = 12, COLS = 7;
+    const cw = (W - 2 * PAD - (COLS - 1) * GAP) / COLS, ch = 118;
+    const wd0 = (new Date(r.days[0].t).getUTCDay() + 6) % 7; // Пн = 0
+    const rows = Math.ceil((wd0 + r.days.length) / COLS);
+    const H = 150 + 190 + 140 + 40 + rows * (ch + GAP) + 80;
+    const cv = mod.createCanvas(W, H), ctx = cv.getContext("2d");
+    const C = { bg: "#0f141b", card: "#18202b", text: "#e8eef6", mut: "#8b99ab", up: "#2fd27a", dn: "#ff5d5d" };
+    const rr = (x: number, y: number, w: number, h: number, rad: number): void => { ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.arcTo(x + w, y, x + w, y + h, rad); ctx.arcTo(x + w, y + h, x, y + h, rad); ctx.arcTo(x, y + h, x, y, rad); ctx.arcTo(x, y, x + w, y, rad); ctx.closePath(); };
+    const txt = (s2: string, x: number, y: number, size: number, color: string, bold = false, align: "left" | "right" | "center" = "left"): void => { ctx.font = `${bold ? "bold " : ""}${size}px ${F}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = "alphabetic"; ctx.fillText(s2, x, y); };
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    txt("ДЕНЬ ЗА ДНЁМ", PAD, 78, 44, C.text, true);
+    txt(`последние ${r.n} дн. · сутки по UTC`, PAD, 118, 24, C.mut);
+    let y = 150;
+    ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 170, 24); ctx.fill();
+    const col = r.total >= 0 ? C.up : C.dn;
+    ctx.fillStyle = col; rr(PAD, y, 10, 170, 5); ctx.fill();
+    txt(dm(r.total), PAD + 44, y + 100, 92, col, true);
+    txt(`зелёных дней ${r.green} · красных ${r.red}`, PAD + 46, y + 142, 26, C.mut);
+    y += 190;
+    const tiles: [string, string, string][] = [
+      ["Лучший день", r.best ? `${dayLbl(r.best.t)}  ${dm(r.best.v)}` : "—", C.up],
+      ["Худший день", r.worst ? `${dayLbl(r.worst.t)}  ${dm(r.worst.v)}` : "—", r.worst && r.worst.v < 0 ? C.dn : C.text],
+      ["Серия подряд", r.streak ? `${r.streak} ${r.streak === 1 ? (r.streakGreen ? "зелёный" : "красный") : (r.streakGreen ? "зелёных" : "красных")}` : "—", r.streakGreen ? C.up : C.dn],
+    ];
+    const tw = (W - 2 * PAD - 2 * 16) / 3;
+    tiles.forEach((t, i) => { const x = PAD + i * (tw + 16); ctx.fillStyle = C.card; rr(x, y, tw, 120, 20); ctx.fill(); txt(t[0], x + 20, y + 38, 21, C.mut); txt(t[1], x + 20, y + 90, t[1].length > 14 ? 26 : 32, t[2], true); });
+    y += 140;
+    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].forEach((w, i) => txt(w, PAD + i * (cw + GAP) + cw / 2, y + 22, 20, C.mut, false, "center"));
+    y += 40;
+    const maxAbs = Math.max(0.5, ...r.days.filter((d) => d.has).map((d) => Math.abs(d.pnl)));
+    r.days.forEach((d, i) => {
+      const k = wd0 + i, x = PAD + (k % COLS) * (cw + GAP), yy = y + Math.floor(k / COLS) * (ch + GAP);
+      if (!d.has) { ctx.fillStyle = C.card; rr(x, yy, cw, ch, 16); ctx.fill(); txt(dayLbl(d.t), x + cw / 2, yy + 34, 20, C.mut, false, "center"); txt("—", x + cw / 2, yy + 80, 26, C.mut, false, "center"); return; }
+      const a = 0.28 + 0.62 * Math.min(1, Math.abs(d.pnl) / maxAbs);
+      ctx.fillStyle = d.pnl >= 0 ? `rgba(47,210,122,${a})` : `rgba(255,93,93,${a})`; rr(x, yy, cw, ch, 16); ctx.fill();
+      txt(dayLbl(d.t), x + cw / 2, yy + 34, 20, "#0f141b", true, "center");
+      txt(`${d.pnl >= 0 ? "+" : "−"}$${Math.abs(d.pnl).toFixed(Math.abs(d.pnl) >= 100 ? 0 : 1)}`, x + cw / 2, yy + 76, 28, "#0f141b", true, "center");
+      txt(`${d.n} сд`, x + cw / 2, yy + 104, 18, "#0f141b", false, "center");
+    });
+    return await cv.encode("png");
+  } catch (err) {
+    console.error("[дни] не удалось нарисовать картинку:", (err as Error).message);
+    return null;
+  }
+}
+async function sendPhotoToTelegram(botToken: string, chatId: string, png: Buffer, caption: string): Promise<boolean> {
+  try {
+    const form = new FormData();
+    form.append("chat_id", chatId);
+    form.append("caption", caption.slice(0, 1000));
+    form.append("photo", new Blob([new Uint8Array(png)], { type: "image/png" }), "lab-itog.png");
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, { method: "POST", body: form });
+    if (!resp.ok) { console.error("[итог] Telegram отказал:", resp.status, (await resp.text()).slice(0, 300)); return false; }
+    return true;
+  } catch (err) {
+    console.error("[итог] ошибка отправки картинки:", (err as Error).message);
+    return false;
+  }
+}
 
 /** Что стало с рынком для карточек этого рынка: исход, «что было бы», окончание слежения. */
 function tjSettleCards(cards: Iterable<Tj>, slug: string, winner: "Up" | "Down", cfgs: TradeCfg[]): void {
@@ -7126,6 +7517,39 @@ const COMMANDS: Record<string, string[]> = {
   help: ["лаб помощь", "/lab_help"],
 };
 
+/** v24: утренний итог сам (LAB_DAILY_HOUR, по умолчанию 8 ч по времени LAB_TZ_HOURS; off — выключить) и тревога по просадке дня (LAB_DD_ALERT, $, по умолчанию 10; 0 — выключить). Только читают журнал. */
+function startDayTimers(botToken: string, chatId: string, telegram: ReturnType<typeof createTelegramNotifier>, lab: ResearchLab): void {
+  const hourEnv = (process.env.LAB_DAILY_HOUR ?? "8").trim().toLowerCase();
+  const dailyHour = hourEnv === "off" || hourEnv === "" ? -1 : Number(hourEnv);
+  const ddThr = Number(process.env.LAB_DD_ALERT ?? "10");
+  const flag = path.resolve(path.dirname(LIVE_CFG_FILE), "lab-daily-sent.txt");
+  let lastDaily = ""; try { lastDaily = fs.readFileSync(flag, "utf8").trim(); } catch { /* файла нет */ }
+  let ddDay = "", ddLevel = 0;
+  setInterval(async () => {
+    try {
+      const now = Date.now(), loc = new Date(now + TJ_TZ * 3600_000);
+      const dayKey = loc.toISOString().slice(0, 10);
+      if (Number.isFinite(dailyHour) && dailyHour >= 0 && loc.getUTCHours() >= dailyHour && lastDaily !== dayKey) {
+        lastDaily = dayKey;
+        try { fs.writeFileSync(flag, dayKey); } catch { /* best-effort */ }
+        const rep = await lab.dayReportParts("вчера");
+        const sent = rep.png ? await sendPhotoToTelegram(botToken, chatId, rep.png, "☀️ " + rep.caption) : false;
+        if (!sent) await telegram?.send(escapeTelegramHtml("☀️ " + rep.text));
+      }
+      if (ddThr > 0) {
+        const utcDay = new Date(now).toISOString().slice(0, 10);
+        if (ddDay !== utcDay) { ddDay = utcDay; ddLevel = 0; }
+        const r = lab.dayRepRaw("today");
+        const low = r.trough ? -r.trough.v : 0, level = Math.floor(low / ddThr);
+        if (level > ddLevel) {
+          ddLevel = level;
+          await telegram?.send(escapeTelegramHtml(`⚠️ Просадка дня: дно −$${low.toFixed(2)} (порог $${ddThr}). Сейчас за день ${dm(r.pnl)}, куплено ${r.n}. Торговля не остановлена — только предупреждение. Подробности: «лаб итог».`));
+        }
+      }
+    } catch (err) { console.log("[итог-таймер]", (err as Error).message); }
+  }, 60_000);
+}
+
 async function pollTelegramCommands(
   botToken: string,
   chatId: string,
@@ -7168,6 +7592,20 @@ async function pollTelegramCommands(
         if (text === "лаб бэкап" || text === "лаб бекап" || text === "лаб копия") {
           await telegram?.send("⏳ Делаю копию данных в Telegram… (может занять минуту-две)");
           await telegram?.send(escapeTelegramHtml(await tgbBackup("вручную")));
+          continue;
+        }
+
+        if (text === "лаб дни" || text.startsWith("лаб дни ")) {
+          const rep = await lab.daysReportParts(text.replace(/^лаб дни/, "").trim().toLowerCase());
+          const sent = rep.png && botToken && chatId ? await sendPhotoToTelegram(botToken, chatId, rep.png, rep.caption) : false;
+          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text));
+          continue;
+        }
+
+        if (text === "лаб итог" || text.startsWith("лаб итог ")) {
+          const rep = await lab.dayReportParts(text.replace(/^лаб итог/, ""));
+          const sent = rep.png && botToken && chatId ? await sendPhotoToTelegram(botToken, chatId, rep.png, rep.caption) : false;
+          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text + (rep.png === null ? "\n\n(картинку нарисовать не получилось: нужен пакет @napi-rs/canvas — он в package.json как необязательный)" : "")));
           continue;
         }
 
@@ -7563,6 +8001,7 @@ async function main() {
   }
   lab.start();
   tgbStart();
+  if (botToken && chatId) startDayTimers(botToken, chatId, telegram, lab);
 
   if (telegram && botToken && chatId) {
     console.log('Telegram включён. Команды начинаются со слова "лаб" (список: "лаб помощь").');
