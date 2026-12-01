@@ -8,6 +8,10 @@ import {
 import { createWalletClient, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { Logger } from "./logger.js";
+import { V2_POSITIONS } from "./v2Positions.js";
+
+// Рынок нового протокола (v2): заявка задаётся через positionID (клиент ≥ 1.2.0 подписывает её для ExchangeV3). Для старых рынков — как раньше, tokenID.
+const orderIdField = (id: string): Record<string, string> => (V2_POSITIONS.has(id) ? { positionID: id } : { tokenID: id });
 
 export interface ClobConfig {
   host: string;
@@ -385,7 +389,7 @@ export class ClobService {
     try {
       resp = await this.client.createAndPostMarketOrder(
         {
-          tokenID: tokenId,
+          ...(orderIdField(tokenId) as any),
           amount,
           side,
           price: cappedPrice,
@@ -497,7 +501,7 @@ export class ClobService {
 
     const resp = await this.client.createAndPostOrder(
       {
-        tokenID: tokenId,
+        ...(orderIdField(tokenId) as any),
         price,
         size,
         side,
