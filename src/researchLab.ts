@@ -4234,6 +4234,37 @@ class ResearchLab {
       console.log("[tj] не удалось сохранить журнал:", (err as Error).message);
     }
   }
+  /** v26: после перезапуска бота (деплой) карточки купленных сделок, у которых рынок закрылся уже без нас, навсегда оставались «⏳ идёт» и выпадали из итога. Раз в 10 минут (и через 45 с после старта) узнаём исход таких рынков у Polymarket и дописываем результат в журнал. Только журнал, торговлю не трогает. */
+  private tjRecovering = false;
+  private async tjRecover(): Promise<void> {
+    if (this.tjRecovering) return;
+    this.tjRecovering = true;
+    try {
+      const now = Date.now();
+      const slugs = new Set<string>();
+      for (const c of this.tj.values()) {
+        if (c.won === undefined && c.close < now - 15 * 60_000 && c.created > now - 7 * 86400_000) slugs.add(c.slug);
+      }
+      let n = 0;
+      for (const slug of slugs) {
+        if (n >= 15) break; // не больше 15 запросов за раз
+        n++;
+        const winner = await resolveWinner(slug);
+        if (!winner) continue;
+        tjSettleCards(this.tj.values(), slug, winner, TRADE_CFGS);
+        for (const c of this.tj.values()) {
+          if (c.slug !== slug || c.st !== "bought" || c.pnl !== undefined || c.won === undefined || c.px === undefined) continue;
+          const sh = c.sh ?? (c.usd !== undefined ? c.usd / c.px : undefined);
+          if (sh === undefined) continue;
+          c.pnl = c.won ? sh * (1 - c.px) : -sh * c.px;
+        }
+        this.tjDirty = true;
+        console.log(`[журнал] дописан исход рынка ${slug}: ${winner}`);
+      }
+    } catch (err) {
+      console.log("[журнал] дописывание исходов не удалось:", (err as Error).message);
+    } finally { this.tjRecovering = false; }
+  }
   /** «лаб сделки [ТС] [N ч|N д] [все]» */
   tradesText(arg: string): string[] {
     const toks = arg.split(/\s+/).filter(Boolean);
@@ -6460,6 +6491,8 @@ class ResearchLab {
   start(): void {
     this.loadState();
     this.tjLoad();
+    setTimeout(() => void this.tjRecover(), 45_000);
+    setInterval(() => void this.tjRecover(), 10 * 60_000);
     setInterval(() => this.tjSave(), 30 * 1000);
     this.postWatch.start();
     htfTracker.load();
@@ -8070,4 +8103,4 @@ async function main() {
 main().catch((err) => {
   console.error("Фатальная ошибка:", err);
   process.exit(1);
-});  
+});
