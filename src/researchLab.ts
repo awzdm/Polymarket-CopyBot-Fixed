@@ -2412,6 +2412,7 @@ class ResearchLab {
       q.ask = hasAsk ? (update.bestAsk as number) : null;
     }
     this.quotes.set(update.tokenId, q);
+    if (this.enWatch.size > 0 && (hasBid || hasAsk)) this.tickShadow(update.tokenId, q.bid, q.ask, now);
     if (hasBid && q.bid !== null) {
       const w = this.wicks.get(update.tokenId);
       if (!w) this.wicks.set(update.tokenId, { mn: q.bid, mx: q.bid });
@@ -4481,7 +4482,7 @@ class ResearchLab {
   // v14 «Особый вход» (как «Особые новые условия» на странице, applyEntry): сигнал по ТС, покупка — когда цена дойдёт до entryPx.
   // Страница: P = цена входа; если P выше цены сигнала px0 — нужен подъём bid до P − spr (spr = спред сигнала, если нет данных — 0.01); если P ниже — падение bid до P − spr; если почти равна — вход сразу.
   // Вход на странице считается ровно по P; бот платит живой ask (не выше cfg.cap) — разницу видно в сообщении «LAB БЫ КУПИЛ».
-  private enWatch = new Map<string, { cfg: TradeCfg; market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; done: boolean; n1?: number; s1?: boolean; s2?: boolean }>();
+  private enWatch = new Map<string, { cfg: TradeCfg; market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; done: boolean; n1?: number; s1?: boolean; s2?: boolean; tk?: boolean }>();
   private enBought = new Map<string, { price: number; shares: number }>(); // «ТС|рынок|сторона» → реальная (бумажная) цена и число акций
   private enCheck(market: CryptoUpDownMarket, side: "Up" | "Down", bid: number | null, ask: number | null, now: number, sampled = false): void {
     if (this.enWatch.size === 0 || bid === null) return;
@@ -4566,6 +4567,30 @@ class ResearchLab {
             this.paperBuy(w.e.idea, m, w.side, e2, null, cfg, extra1);
           }
         }
+      } catch { /* журнал best-effort */ }
+    }
+  }
+  /** v25: «теневая» проверка входа ПО КАЖДОМУ ТИКУ цены (из потока цен, без ожидания раз в секунду и без 2 замеров подряд). НИЧЕГО НЕ ПОКУПАЕТ — только пишет в журнал, по какой цене купила бы. Нужна, чтобы измерить, сколько даёт более быстрая реакция. */
+  private tickShadow(tokenId: string, bid: number | null, ask: number | null, now: number): void {
+    if (bid === null || ask === null) return;
+    for (const w of this.enWatch.values()) {
+      try {
+        if (w.tk) continue;
+        const m = w.market;
+        if ((w.side === "Up" ? m.upTokenId : m.downTokenId) !== tokenId) continue;
+        if ((m.closeTimeMs - now) / 1000 <= 0) continue;
+        const cfg = w.cfg;
+        const P = cfg.entryPx as number;
+        const px0 = w.e.price;
+        const spr = w.e.bid0 != null ? Math.max(0, Math.round((px0 - w.e.bid0) * 100) / 100) : 0.01;
+        const rise = P > px0 + 0.0049;
+        const hit = rise ? (P - spr - px0 <= 0 || bid >= P - spr - 1e-9) : bid <= P - spr + 1e-9;
+        if (!hit) continue;
+        const tj = this.tj.get(this.tjKey(cfg.name, m.eventSlug, w.side));
+        if (!tj) continue;
+        tj.tkon = true;
+        if (ask > cfg.cap + 1e-9) { if (tj.tkMiss === undefined) tj.tkMiss = ask; continue; }
+        w.tk = true; tj.tk = ask; tj.tkAt = now; this.tjDirty = true;
       } catch { /* журнал best-effort */ }
     }
   }
@@ -6771,6 +6796,7 @@ interface Tj {
   won?: boolean; pnl?: number; wp?: number; stop?: boolean; // итог рынка; pnl — по купленному, wp — «что было бы» по непокупленному
   // v17: «теневая» проверка раз в секунду (вход после 2 замеров подряд), без покупки — только для сравнения
   s1on?: boolean; s1?: number; s1At?: number; s1p?: number; s1Miss?: number; nA1?: number; // s1 — по какой цене она бы купила, s1p — итог
+  tkon?: boolean; tk?: number; tkAt?: number; tkp?: number; tkMiss?: number; // v25: «по тику» — купила бы на первом же изменении цены (без ожидания замера раз в секунду и без 2 замеров подряд); ничего не покупает
   s2on?: boolean; s2?: number; s2At?: number; s2p?: number; s2Miss?: number; // v18: «если бы вход был по LAB_SHADOW_PX (0.87)»: s2 — цена, по которой купила бы, s2p — итог
   nA?: number; mb?: number; lb?: number; la?: number; lt?: number; // nA — сколько замеров «цена дошла, но нет цены продажи»; mb — макс. bid; lb/la/lt — последний замер
   created: number;
@@ -6796,7 +6822,7 @@ interface DayRep {
   perCfg: { name: string; pnl: number; n: number; wins: number; losses: number }[];
   series: { t: number; v: number }[];
   peak: { t: number; v: number } | null; trough: { t: number; v: number } | null;
-  skips: { label: string; n: number; wp: number }[];
+  skips: { label: string; n: number; wp: number; soft: boolean }[];
   skipN: number;
   // v24: бот против страницы, разрез по монетам и сторонам
   pg: { page: number; bot: number; slip: number; parts: { label: string; wp: number }[] } | null;
@@ -6804,7 +6830,7 @@ interface DayRep {
   bySide: { label: string; pnl: number; n: number; wins: number; losses: number }[];
 }
 const DAYREP_SKIPS: { st: TjSt; label: string }[] = [
-  { st: "nohit", label: "цена не дошла до уровня входа" },
+  { st: "nohit", label: "цена не дошла до уровня — не входили" },
   { st: "miss", label: "цена дошла, но ask выше потолка" },
   { st: "failed", label: "биржа отказала в заявке" },
   { st: "limit", label: "лимит открытых позиций" },
@@ -6838,7 +6864,7 @@ function buildDayRep(cards: Tj[], cfgs: TradeCfg[], range: DayRange, now: number
   }
   const skips = DAYREP_SKIPS.map((s) => {
     const x = list.filter((c) => c.st === s.st);
-    return { label: s.label, n: x.length, wp: x.reduce((a, c) => a + (c.wp ?? 0), 0) };
+    return { label: s.label, n: x.length, wp: x.reduce((a, c) => a + (c.wp ?? 0), 0), soft: s.st === "nohit" };
   }).filter((s) => s.n > 0);
   const px = bought.filter((c) => c.px !== undefined);
   // v24: «страница бы» = все сделки по уровню входа (как на странице) без проскальзывания и пропусков
@@ -6863,7 +6889,7 @@ function buildDayRep(cards: Tj[], cfgs: TradeCfg[], range: DayRange, now: number
     from, to, pnl: cum, n: bought.length, wins, losses: settled.length - wins, pending: bought.length - settled.length,
     avgPx: px.length ? px.reduce((a, c) => a + (c.px as number), 0) / px.length : 0,
     perCfg: [...perMap.values()].sort((a, b) => b.pnl - a.pnl),
-    series, peak, trough, skips, skipN: skips.reduce((a, s) => a + s.n, 0),
+    series, peak, trough, skips, skipN: skips.filter((s) => !s.soft).reduce((a, s) => a + s.n, 0),
     pg, byCoin: grp((c) => c.coin), bySide: grp((c) => (c.side === "Up" ? "Up (вверх)" : "Down (вниз)")),
   };
 }
@@ -6948,10 +6974,11 @@ async function dayRepPng(r: DayRep): Promise<Buffer | null> {
       const pc = g.page > 0.005 ? Math.round((g.bot / g.page) * 100) : null;
       txt(`страница: ${dm(g.page)}`, PAD + 28, y + 88, 30, C.mut, true);
       txt(`бот: ${dm(g.bot)}${pc !== null ? ` · ${pc}% от страницы` : ""}`, PAD + 28, y + 128, 30, g.bot >= 0 ? C.up : C.dn, true);
+      // из чего сложилась разница бот − страница (сумма строк = разница)
       const why: string[] = [];
-      if (Math.abs(g.slip) >= 0.005) why.push(`вход дороже ${dm(-g.slip)}`);
-      for (const p of g.parts) if (Math.abs(p.wp) >= 0.005) why.push(`${p.label} ${dm(p.wp)}`.replace("цена дошла, но ask выше потолка", "ask выше потолка").replace("лимит открытых позиций", "лимит позиций").replace("биржа отказала в заявке", "отказ биржи"));
-      txt(why.length ? `упущено: ${why.join(" · ")}` : "расхождений нет", PAD + 28, y + 166, 18, C.mut);
+      if (Math.abs(g.slip) >= 0.005) why.push(`вход ${dm(-g.slip)}`);
+      for (const p of g.parts) if (Math.abs(p.wp) >= 0.005) why.push(`${p.label.replace("цена дошла, но ask выше потолка", "потолок ask").replace("лимит открытых позиций", "лимит").replace("биржа отказала в заявке", "отказы биржи")} ${dm(-p.wp)}`);
+      txt(why.length ? `разница: ${why.join(" · ")}` : "расхождений нет", PAD + 28, y + 166, 18, C.mut);
       y += 200;
     }
     // v24: по монетам и сторонам
@@ -7045,7 +7072,7 @@ async function dayRepPng(r: DayRep): Promise<Buffer | null> {
         ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 52, 14); ctx.fill();
         txt(`${s.n}`, PAD + 24, y + 36, 28, C.blue, true);
         txt(s.label, PAD + 96, y + 36, 24, C.text);
-        txt(dm(s.wp), W - PAD - 24, y + 36, 26, s.wp >= 0 ? C.up : C.dn, true, "right");
+        txt(dm(s.wp), W - PAD - 24, y + 36, 26, s.soft ? C.mut : s.wp >= 0 ? C.up : C.dn, true, "right");
         y += 62;
       }
     }
@@ -7136,19 +7163,25 @@ async function daysPng(r: DaysRep): Promise<Buffer | null> {
     return null;
   }
 }
+let lastPhotoErr = "";
 async function sendPhotoToTelegram(botToken: string, chatId: string, png: Buffer, caption: string): Promise<boolean> {
-  try {
-    const form = new FormData();
-    form.append("chat_id", chatId);
-    form.append("caption", caption.slice(0, 1000));
-    form.append("photo", new Blob([new Uint8Array(png)], { type: "image/png" }), "lab-itog.png");
-    const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, { method: "POST", body: form });
-    if (!resp.ok) { console.error("[итог] Telegram отказал:", resp.status, (await resp.text()).slice(0, 300)); return false; }
-    return true;
-  } catch (err) {
-    console.error("[итог] ошибка отправки картинки:", (err as Error).message);
-    return false;
+  lastPhotoErr = "";
+  for (const mode of ["sendPhoto", "sendDocument"] as const) { // если фото не принято — пробуем тот же PNG как файл
+    try {
+      const form = new FormData();
+      form.append("chat_id", chatId);
+      form.append("caption", caption.slice(0, 1000));
+      form.append(mode === "sendPhoto" ? "photo" : "document", new Blob([new Uint8Array(png)], { type: "image/png" }), "lab-itog.png");
+      const resp = await fetch(`https://api.telegram.org/bot${botToken}/${mode}`, { method: "POST", body: form });
+      if (resp.ok) return true;
+      lastPhotoErr = `${mode}: ${resp.status} ${(await resp.text()).slice(0, 200)}`;
+      console.error("[итог] Telegram отказал:", lastPhotoErr);
+    } catch (err) {
+      lastPhotoErr = `${mode}: ${(err as Error).message}${(err as any)?.cause?.message ? " / " + (err as any).cause.message : ""}`;
+      console.error("[итог] ошибка отправки картинки:", lastPhotoErr);
+    }
   }
+  return false;
 }
 
 /** Что стало с рынком для карточек этого рынка: исход, «что было бы», окончание слежения. */
@@ -7159,6 +7192,7 @@ function tjSettleCards(cards: Iterable<Tj>, slug: string, winner: "Up" | "Down",
     if (c.st === "watch") c.st = c.miss !== undefined ? "miss" : "nohit";
     const cfg = cfgs.find((x) => x.name === c.cfg);
     if (cfg && c.s2 !== undefined) { const sh2 = sharesOf(cfg, c.s2); c.s2p = c.won ? sh2 * (1 - c.s2) : -sh2 * c.s2; }
+    if (cfg && c.tk !== undefined) { const sht = sharesOf(cfg, c.tk); c.tkp = c.won ? sht * (1 - c.tk) : -sht * c.tk; }
     if (cfg && c.s1 !== undefined) { const sh1 = sharesOf(cfg, c.s1); c.s1p = c.won ? sh1 * (1 - c.s1) : -sh1 * c.s1; }
     if (c.st === "bought" || c.st === "paper") continue;
     if (!cfg) continue;
@@ -7225,6 +7259,20 @@ function tjFormat(cards: Tj[], opts: { cfg: string | null; hours: number; all: b
           `     на общих ${both2.length} сделках: бот ${tjMoney(bothBot)}, вход по ${SHADOW_PX} ${tjMoney(bothSh)}`,
       );
     }
+    if (cs.some((c) => c.tkon)) {
+      const isBotT = (c: Tj): boolean => c.st === "bought" || c.st === "paper";
+      const tkS = cs.filter((c) => c.tk !== undefined && c.tkp !== undefined);
+      const bothT = tkS.filter((c) => isBotT(c) && c.pnl !== undefined);
+      const extraT = tkS.filter((c) => !isBotT(c));
+      const diffT = bothT.reduce((a, c) => a + ((c.tkp as number) - (c.pnl as number)), 0);
+      const cheaper = bothT.filter((c) => (c.tk as number) < (c.px ?? 9) - 0.0049).length;
+      const dearer = bothT.filter((c) => (c.tk as number) > (c.px ?? 0) + 0.0049).length;
+      head.push(
+        `  ⚡ Проверка по каждому тику цены (без ожидания, без покупки): купила бы ${tkS.length}, итог ${tjMoney(tkS.reduce((a, c) => a + (c.tkp as number), 0))}\n` +
+          `     вернула бы пропущенное ботом: ${extraT.length} (${extraT.filter((c) => (c.tkp as number) >= 0).length} побед / ${extraT.filter((c) => (c.tkp as number) < 0).length} проигр., ${tjMoney(extraT.reduce((a, c) => a + (c.tkp as number), 0))})\n` +
+          `     там, где купили обе: ${bothT.length}; по тику дешевле ${cheaper}, дороже ${dearer}, разница итога ${tjMoney(diffT)}`,
+      );
+    }
     if (cs.some((c) => c.s1on)) {
       const shS = cs.filter((c) => c.s1 !== undefined && c.s1p !== undefined);
       const isBot = (c: Tj): boolean => c.st === "bought" || c.st === "paper";
@@ -7276,6 +7324,7 @@ function tjFormat(cards: Tj[], opts: { cfg: string | null; hours: number; all: b
       s = `${base} · ➖ ${c.why ?? "не торговали"} → ${wasTxt}`;
     }
     if (c.s1 !== undefined) s += ` · 🔬 раз в сек: купила бы по ${c.s1.toFixed(3)}${c.s1At !== undefined ? ` в ${tjTime(c.s1At)}` : ""}${c.s1p !== undefined ? ` → ${tjMoney(c.s1p)}` : ""}`;
+    if (c.tk !== undefined) s += ` · ⚡ по тику: купила бы по ${c.tk.toFixed(3)}${c.tkAt !== undefined ? ` в ${tjTime(c.tkAt)}` : ""}${c.tkp !== undefined ? ` → ${tjMoney(c.tkp)}` : ""}`;
     if (c.s2on) s += c.s2 !== undefined ? ` · 🔬${SHADOW_PX}: купила бы по ${c.s2.toFixed(3)} в ${tjTime(c.s2At as number)}${c.s2p !== undefined ? ` → ${tjMoney(c.s2p)}` : ""}` : ` · 🔬${SHADOW_PX}: не вошла${c.s2Miss !== undefined ? ` (ask ${c.s2Miss.toFixed(2)} выше потолка)` : ""}`;
     lines.push(s);
   }
@@ -7598,14 +7647,14 @@ async function pollTelegramCommands(
         if (text === "лаб дни" || text.startsWith("лаб дни ")) {
           const rep = await lab.daysReportParts(text.replace(/^лаб дни/, "").trim().toLowerCase());
           const sent = rep.png && botToken && chatId ? await sendPhotoToTelegram(botToken, chatId, rep.png, rep.caption) : false;
-          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text));
+          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text + (rep.png ? `\n\n(картинка нарисована, но Telegram её не принял: ${lastPhotoErr || "нет токена/чата"})` : "\n\n(картинку нарисовать не получилось: нужен пакет @napi-rs/canvas)")));
           continue;
         }
 
         if (text === "лаб итог" || text.startsWith("лаб итог ")) {
           const rep = await lab.dayReportParts(text.replace(/^лаб итог/, ""));
           const sent = rep.png && botToken && chatId ? await sendPhotoToTelegram(botToken, chatId, rep.png, rep.caption) : false;
-          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text + (rep.png === null ? "\n\n(картинку нарисовать не получилось: нужен пакет @napi-rs/canvas — он в package.json как необязательный)" : "")));
+          if (!sent) await telegram?.send(escapeTelegramHtml(rep.text + (rep.png === null ? "\n\n(картинку нарисовать не получилось: нужен пакет @napi-rs/canvas — он в package.json как необязательный)" : `\n\n(картинка нарисована, но Telegram её не принял: ${lastPhotoErr || "нет токена/чата"})`)));
           continue;
         }
 
@@ -8021,4 +8070,4 @@ async function main() {
 main().catch((err) => {
   console.error("Фатальная ошибка:", err);
   process.exit(1);
-});
+});  
