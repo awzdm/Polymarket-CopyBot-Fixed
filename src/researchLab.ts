@@ -4241,6 +4241,16 @@ class ResearchLab {
     this.tjRecovering = true;
     try {
       const now = Date.now();
+      // 1) исход рынка в карточке уже есть, а суммы нет (запись о живой покупке потерялась) — считаем по цене и числу акций
+      let fixed = 0;
+      for (const c of this.tj.values()) {
+        if (c.st !== "bought" || c.pnl !== undefined || c.won === undefined || c.px === undefined || c.close > now - 5 * 60_000) continue;
+        const sh0 = c.sh ?? (c.usd !== undefined ? c.usd / c.px : undefined);
+        if (sh0 === undefined) continue;
+        c.pnl = c.won ? sh0 * (1 - c.px) : -sh0 * c.px; fixed++; this.tjDirty = true;
+      }
+      if (fixed > 0) console.log(`[журнал] дописана сумма у ${fixed} сделок (исход был, суммы не было)`);
+      // 2) исхода рынка нет вообще (бот перезапускался) — спрашиваем у Polymarket
       const slugs = new Set<string>();
       for (const c of this.tj.values()) {
         if (c.won === undefined && c.close < now - 15 * 60_000 && c.created > now - 7 * 86400_000) slugs.add(c.slug);
