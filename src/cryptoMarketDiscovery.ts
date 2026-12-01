@@ -10,6 +10,8 @@
  * а endDate универсален для всех таймфреймов.
  */
 
+import { V2_POSITIONS } from "./v2Positions.js";
+
 const GAMMA_HOST = "https://gamma-api.polymarket.com";
 
 export interface CryptoUpDownMarket {
@@ -20,6 +22,7 @@ export interface CryptoUpDownMarket {
   closeTimeMs: number;       // когда закрывается окно (unix ms, из endDate)
   upTokenId: string;
   downTokenId: string;
+  protocolV2?: boolean;      // рынок нового протокола (Gamma version = "v2"): заявки подписываются через positionID
 }
 
 export interface TimeframeSpec {
@@ -58,12 +61,14 @@ async function fetchEventsBySeriesSlug(seriesSlug: string): Promise<any[]> {
   return (await resp.json()) as any[];
 }
 
-function extractOutcomeTokens(market: any): { upTokenId: string; downTokenId: string } | null {
+function extractOutcomeTokens(market: any, isV2 = false): { upTokenId: string; downTokenId: string } | null {
   let outcomes: string[];
   let tokenIds: string[];
   try {
     outcomes = JSON.parse(market.outcomes ?? "[]");
     tokenIds = JSON.parse(market.clobTokenIds ?? "[]");
+    // v2-рынок: берём positionIds (если есть и подходят по количеству), иначе прежние clobTokenIds (у наблюдавшегося рынка они совпадали)
+    if (isV2 && Array.isArray(market.positionIds) && market.positionIds.length === 2) tokenIds = market.positionIds.map((x: any) => String(x));
   } catch {
     return null;
   }
@@ -111,8 +116,10 @@ export async function discoverCryptoUpDownMarkets(
 
         const market = (ev.markets ?? [])[0];
         if (!market) continue;
-        const tokens = extractOutcomeTokens(market);
+        const isV2 = String(market.version ?? ev.version ?? "").toLowerCase() === "v2";
+        const tokens = extractOutcomeTokens(market, isV2);
         if (!tokens) continue;
+        if (isV2) { V2_POSITIONS.add(tokens.upTokenId); V2_POSITIONS.add(tokens.downTokenId); }
 
         results.push({
           coin,
@@ -122,6 +129,7 @@ export async function discoverCryptoUpDownMarkets(
           closeTimeMs,
           upTokenId: tokens.upTokenId,
           downTokenId: tokens.downTokenId,
+          protocolV2: isV2 || undefined,
         });
       }
     }
