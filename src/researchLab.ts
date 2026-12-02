@@ -4417,14 +4417,14 @@ class ResearchLab {
       const ref = PAGE_REF[g];
       out.push(
         `\n▸ ${g} (${names.length} ТС): сделок ${cards.length} (${(cards.length / days).toFixed(0)}/день)${cards.length - settled.length ? `, ещё идёт ${cards.length - settled.length}` : ""}, побед ${settled.length ? Math.round((wins / settled.length) * 100) : 0}%, ср. цена входа ${px.toFixed(3)}\n` +
-          `  итог ${tjMoney(pnl)} (${tjMoney(pnl / days)}/день), дно ${tjMoney(low)}, макс. просадка −$${dd.toFixed(2)}${ref ? `\n  ${ref}` : ""}\n` +
+          `  итог ${tjMoney(pnl)}${tjPct(pnl, settled.reduce((x, c) => x + tjStake(c), 0))} (${tjMoney(pnl / days)}/день), дно ${tjMoney(low)}, макс. просадка −$${dd.toFixed(2)}${ref ? `\n  ${ref}` : ""}\n` +
           `  по дням: ${[...perDay.entries()].sort().map(([k, v]) => `${k.slice(5)} ${tjMoney(v.pnl)} (${v.n})`).join(" · ") || "—"}`,
       );
       for (const nm of names) {
         const cs = cards.filter((c) => c.cfg === nm), st = cs.filter((c) => c.pnl !== undefined);
         const w = st.filter((c) => (c.pnl as number) > 0).length;
         const cf = TRADE_CFGS.find((c) => c.name === nm);
-        out.push(`   ${nm}: ${cs.length} сд., ${st.length ? Math.round((w / st.length) * 100) : 0}% побед, ${tjMoney(st.reduce((a, c) => a + (c.pnl as number), 0))} · ${cf ? `${cf.idea} ${cf.combo} вход ${(cf.entryPx ?? 0).toFixed(2)}` : ""}`);
+        out.push(`   ${nm}: ${cs.length} сд., ${st.length ? Math.round((w / st.length) * 100) : 0}% побед, ${tjMoney(st.reduce((a, c) => a + (c.pnl as number), 0))}${tjPct(st.reduce((a, c) => a + (c.pnl as number), 0), st.reduce((x, c) => x + tjStake(c), 0))} · ${cf ? `${cf.idea} ${cf.combo} вход ${(cf.entryPx ?? 0).toFixed(2)}` : ""}`);
       }
     }
     out.push("\nСделки по одной: «лаб сделки <группа> 24» (например «лаб сделки n19 24»), одна ТС: «лаб сделки n19a 24». Пауза/пуск: «лаб тс выкл n19» / «лаб тс вкл n19».");
@@ -7410,6 +7410,8 @@ function tjSettleCards(cards: Iterable<Tj>, slug: string, winner: "Up" | "Down",
 }
 
 /** Текст «лаб сделки»: строки по времени (как на странице: время покупки / момент, когда цена дошла) + сводка. */
+const tjStake = (c: Tj): number => (c.usd !== undefined && c.usd > 0 ? c.usd : (c.sh ?? 0) * (c.px ?? 0));
+const tjPct = (pnl: number, stake: number): string => (stake > 0 ? ` (${pnl >= 0 ? "+" : "−"}${Math.abs(pnl / stake * 100).toFixed(1)}%)` : "");
 function tjFormat(cards: Tj[], opts: { cfg: string | null; set?: Set<string> | null; hours: number; all: boolean; now: number }): string[] {
   const from = opts.now - opts.hours * 3600_000;
   let list = cards.filter((c) => c.sig >= from && (opts.set ? opts.set.has(c.cfg.toLowerCase()) : (opts.cfg === null || c.cfg.toLowerCase() === opts.cfg)));
@@ -7422,6 +7424,11 @@ function tjFormat(cards: Tj[], opts: { cfg: string | null; set?: Set<string> | n
   const head: string[] = [];
   head.push(`📒 LAB сделки за ${opts.hours >= 48 ? `${Math.round(opts.hours / 24)} дн.` : `${opts.hours} ч`}${opts.cfg ? ` · ТС ${opts.cfg}` : ""} (время: UTC${TJ_TZ >= 0 ? "+" : ""}${TJ_TZ})`);
   if (list.length === 0) { head.push(hidden > 0 ? `Сделок нет (скрыто ${hidden} сигналов без покупки: фильтр/выкл/лимит — «лаб сделки все»).` : "Сделок за этот период нет."); return [head.join("\n")]; }
+  if (per.size > 1) {
+    const all = list.filter((c) => (c.st === "bought" || c.st === "paper") && c.pnl !== undefined);
+    const pp = all.reduce((x, c) => x + (c.pnl as number), 0), st = all.reduce((x, c) => x + tjStake(c), 0);
+    head.push(`Всего по выбранным ТС: ${all.length} сделок, итог ${tjMoney(pp)}${tjPct(pp, st)} на вложенное ${st.toFixed(2)}$`);
+  }
   for (const [name, cs] of per) {
     const bought = cs.filter((c) => c.st === "bought" || c.st === "paper");
     const settled = bought.filter((c) => c.pnl !== undefined);
@@ -7436,7 +7443,7 @@ function tjFormat(cards: Tj[], opts: { cfg: string | null; set?: Set<string> | n
     const other = cs.filter((c) => c.st === "virtual" || c.st === "skip").length;
     head.push(
       `\n▸ ${name}: сигналов ${cs.length}\n` +
-        `  купили ${bought.length}${px !== null ? ` (ср. цена ${px.toFixed(3)})` : ""}: ${w} побед / ${settled.length - w} проигр., итог ${tjMoney(pnl)}${pend ? `, ещё идёт ${pend}` : ""}\n` +
+        `  купили ${bought.length}${px !== null ? ` (ср. цена ${px.toFixed(3)})` : ""}: ${w} побед / ${settled.length - w} проигр., итог ${tjMoney(pnl)}${tjPct(pnl, settled.reduce((x, c) => x + tjStake(c), 0))}${pend ? `, ещё идёт ${pend}` : ""}\n` +
         `  не купили из-за цены/ошибки: ${missed.length} (упущено ${tjMoney(mw)}, избежали ${tjMoney(ml)}); цена не дошла: ${nohit}${other ? `; прочее: ${other}` : ""}`,
     );
     const nNoAsk = cs.filter((c) => (c.st === "nohit" || c.st === "watch") && (c.nA ?? 0) > 0).length;
@@ -7510,7 +7517,7 @@ function tjFormat(cards: Tj[], opts: { cfg: string | null; set?: Set<string> | n
     const wasTxt = c.wp !== undefined ? (c.won ? `упущено ${tjMoney(c.wp)}` : `избежали ${tjMoney(c.wp)}`) : outcome;
     let s: string;
     if (c.st === "bought" || c.st === "paper") {
-      const res = c.pnl === undefined ? "⏳ идёт" : `${c.pnl >= 0 ? "✅" : "❌"} ${tjMoney(c.pnl)}${c.stop ? " (стоп)" : ""}`;
+      const res = c.pnl === undefined ? "⏳ идёт" : `${c.pnl >= 0 ? "✅" : "❌"} ${tjMoney(c.pnl)}${tjPct(c.pnl, tjStake(c))}${c.stop ? " (стоп)" : ""}`;
       const slip = c.want !== undefined && c.px !== undefined ? ` (на странице ${c.want.toFixed(2)})` : "";
       s = `${base} · ${c.st === "paper" ? "📝" : "💰"} купили по ${(c.px ?? 0).toFixed(3)}${slip}, ${(c.sh ?? 0).toFixed(2)} акц. → ${res} · сигнал ${tjTime(c.sig)} @${c.sigPx.toFixed(2)}`;
     } else if (c.st === "miss") {
