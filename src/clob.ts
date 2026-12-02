@@ -477,6 +477,7 @@ export class ClobService {
     price: number;
     size: number;
     offsetPct?: number;
+    allowBelowMin?: boolean; // v32: ТОЛЬКО для «лаб проба лимит» — не блокировать маленький ордер у нас, пусть решает биржа
   }): Promise<{ status: string; orderId?: string; filledSize?: string; filledUsdc?: string }> {
     const { tokenId, side, size } = params;
 
@@ -493,7 +494,7 @@ export class ClobService {
     const boundedPrice = Math.min(0.999, Math.max(0.001, rawOffsetPrice));
     const price = this.roundToTick(boundedPrice, meta.tickSize, side);
 
-    if (size < meta.minOrderSize) {
+    if (size < meta.minOrderSize && !params.allowBelowMin) {
       throw new Error(
         `Order size ${size} is below the market minimum ${meta.minOrderSize} — not submitted.`
       );
