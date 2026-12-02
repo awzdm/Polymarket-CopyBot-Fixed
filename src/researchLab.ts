@@ -2023,12 +2023,12 @@ class ResearchLab {
     const L: string[] = [`🧪 Проба лимитки: ${pick.m.eventSlug} ${pick.side}, bid ${pick.bid}, ask ${pick.ask}. Ставлю заявку на покупку ${size} акций по ${price} (≈$${(size * price).toFixed(2)}, ниже рынка — не исполнится).`];
     let orderId: string | undefined;
     try {
-      const resp: any = await this.clob.placeGtcLimitOrder({ tokenId: pick.tok, side: Side.BUY, price, size, offsetPct: 0, allowBelowMin: true });
+      const resp: any = await this.clob.placeGtcLimitOrder({ tokenId: pick.tok, side: Side.BUY, price, size, offsetPct: 0, allowBelowMin: true } as any); // as any: собирается и со старым clob.ts
       orderId = resp?.orderId;
       L.push(`ЗАЯВКА: ✅ БИРЖА ПРИНЯЛА лимитку (${size} акций). Ответ: ${JSON.stringify(resp).slice(0, 240)}`);
     } catch (err) {
       L.push(`ЗАЯВКА: ОТКАЗ — ${(err as Error).message}`);
-      L.push("Вывод: лимитную заявку такого маленького размера биржа не принимает (см. причину выше).");
+      L.push(/not submitted|below the market minimum/i.test((err as Error).message) ? "⚠️ Это наш локальный блок в старом clob.ts, а не биржа: замени clob.ts на новый и повтори пробу." : "Вывод: лимитную заявку такого маленького размера биржа не принимает (см. причину выше).");
       return L.join("\n");
     }
     if (orderId) {
