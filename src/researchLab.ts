@@ -134,6 +134,7 @@ interface TradeCfg {
   fromDay?: string; // v4.8: начать торговать с этого дня (UTC, «2026-11-07»); до этого только пишет статистику
   untilDay?: string; // v7: торговать ДО конца предыдущего дня (UTC): с 00:00 этого дня только пишет статистику
   groupOne?: boolean; // v12: «одна сделка на рынок и сторону» на ВЕСЬ коллектив (как на странице): если на этот рынок/сторону уже купила другая ТС группы — эта считается виртуально (в её цель идёт, денег не тратит)
+  quiet?: boolean; // v33: «тихая» бумажная ТС: не шлёт в Telegram «LAB БЫ КУПИЛ/итог» на каждую сделку (смотреть через «лаб сделки <имя|группа>» и «лаб колл»); в журнале хранятся только её бумажные покупки
   paper?: boolean; // v11: бумажный режим — сделки только виртуально («LAB БЫ»), реальных денег нет; включается «лаб бумага <имя> вкл»
   entryPx?: number; // v14: «особый вход» как на странице: сигнал по условиям ТС, а покупаем, только когда bid токена дойдёт до (entryPx − спред сигнала); цена входа на странице = entryPx
   exact?: boolean; // v7: число акций = ставка ÷ реальная цена входа (для ТС с широким коридором цены); иначе от sizeRefPrice
@@ -166,6 +167,58 @@ const EN_CAP = Math.min(0.99, Math.round((0.85 + EN_SLIP / 100) * 100) / 100);
 // v20: проверка «цена дошла» раз в секунду в ТОРГОВЛЕ (2 замера подряд на уровне) — дополнительно к проверке по ленте раз в 5с; кто сработает раньше, тот и покупает. Выключить: LAB_EN_1S=0
 const EN_1S = (process.env.LAB_EN_1S ?? "1") !== "0";
 const enCapOf = (p: number): number => Math.min(0.99, Math.round((p + EN_SLIP / 100) * 100) / 100); // v19: потолок для ТС с другим «особым входом»
+// ══ v33: БУМАЖНЫЕ коллективы (реальных денег нет, торгуют ТОЛЬКО виртуально) — взяты из «Сохранённых коллективов» страницы (выгрузка 2026-12-02, «реально», потолок +7¢, ставка $1.1, «одна сделка на рынок» выкл), ТОЛЬКО BTC+ETH.
+// Каждая строка: [идея, ячейка (как на странице), уровень «особого входа», ¢]. Группы: n18, n19, n26 (№18/№19/№26 из выгрузки) и t7 (коллектив из 7 ТС «ИДЕЯ 1»).
+// Смотреть отдельно: «лаб сделки n19 24» (сделки коллектива за 24 ч), «лаб сделки n19a» (одна ТС), «лаб сделки n19 3д все». Выключить/включить: «лаб тс выкл n19» / «лаб тс вкл n19».
+const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены" };
+const paperSet = (group: string, title: string, rows: Array<[string, string, number]>): TradeCfg[] =>
+  rows.map(([idea, combo, lvl], i) => ({
+    name: `${group}${String.fromCharCode(97 + i)}`, group, idea, combo,
+    label: `${title} · ${group}${String.fromCharCode(97 + i)}: ${PAPER_IDEA_NAME[idea] ?? idea}, ${combo}, ОСОБЫЙ ВХОД по ${(lvl / 100).toFixed(2)} (бумага), только BTC+ETH`,
+    size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, entryPx: lvl / 100, exact: true, sizeRefPrice: lvl / 100, cap: enCapOf(lvl / 100),
+    filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  }));
+const PAPER_CFGS: TradeCfg[] = [
+  // №18 «Перебор 01.12» (5 ТС, на странице: +$803 за 37 дн., просадка −$29)
+  ...paperSet("n18", "Бумага №18", [
+    ["fair1", "edge 6%+ / 60-120с / 0.85-0.90", 84],
+    ["fair1", "edge 6%+ / 30-60с / 0.85-0.90", 80],
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 84],
+    ["fair2", "edge <0 / 180-240с / 0.70-0.80", 81],
+    ["fair1", "edge 6%+ / 180-240с / 0.85-0.90", 84],
+  ]),
+  // №19 «Перебор 01.12» (6 ТС, на странице: +$955, просадка −$30)
+  ...paperSet("n19", "Бумага №19", [
+    ["fair2", "edge <0 / 60-120с / 0.93-0.96", 89],
+    ["fair2", "edge <0 / 180-240с / 0.80-0.85", 80],
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 84],
+    ["fair1", "edge 6%+ / 180-240с / 0.85-0.90", 84],
+    ["cheap", "0.10% / 300с / 0.85-0.90", 84],
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 81],
+  ]),
+  // №26 «Перебор 02.12» (9 ТС, на странице: +$1455, просадка −$50)
+  ...paperSet("n26", "Бумага №26", [
+    ["fair2", "edge <0 / 60-120с / 0.93-0.96", 90],
+    ["fair2", "edge <0 / 180-240с / 0.80-0.85", 80],
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 84],
+    ["fair1", "edge 6%+ / 180-240с / 0.85-0.90", 84],
+    ["cheap", "0.10% / 300с / 0.85-0.90", 84],
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 81],
+    ["fair1", "edge 6%+ / 180-240с / 0.80-0.85", 80],
+    ["fair1", "edge 6%+ / 60-120с / 0.85-0.90", 84],
+    ["fair1", "edge <0 / 60-120с / 0.85-0.90", 84],
+  ]),
+  // t7 — коллектив «ИДЕЯ 1» из 7 ТС (все с входом по 82¢, «реально», потолок +7¢)
+  ...paperSet("t7", "Бумага t7", [
+    ["fair2", "edge <0 / 60-120с / 0.85-0.90", 82],
+    ["cheap", "0.10% / 300с / 0.85-0.90", 82],
+    ["fair1", "edge 6%+ / 30-60с / 0.85-0.90", 82],
+    ["fair2", "edge <0 / 120-180с / 0.85-0.90", 82],
+    ["fair2", "edge <0 / 180-240с / 0.70-0.80", 82],
+    ["model", "сила 1-1.5 / 60-120с / 0.85-0.90", 82],
+    ["fair2", "edge <0 / до 30с / 0.93-0.96", 82],
+  ]),
+];
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
@@ -248,6 +301,7 @@ const TRADE_CFGS: TradeCfg[] = [
     size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Solana",
   },
+  ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
 ];
 /** v6: стратегии по имени, «все» или имени группы (например «kol»). */
 const pickCfgs = (n: string): TradeCfg[] => (n === "все" ? TRADE_CFGS : TRADE_CFGS.filter((c) => c.name === n || (c.group !== undefined && c.group === n)));
@@ -256,7 +310,8 @@ const cfgFor = (idea: string, combo: string): TradeCfg | undefined => TRADE_CFGS
 const cfgsFor = (idea: string, combo: string): TradeCfg[] => {
   const f = cfgFor(idea, combo);
   if (f === undefined) return [];
-  if (f.entryPx === undefined) return [f];
+  // v33: если первая ТС ячейки без «особого входа» (например p4), новые тихие бумажные ТС той же ячейки (n19b, n26b) всё равно должны получать сигнал; для остальных ТС поведение прежнее
+  if (f.entryPx === undefined) return [f, ...TRADE_CFGS.filter((c) => c !== f && c.quiet === true && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
   return [f, ...TRADE_CFGS.filter((c) => c !== f && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
 };
 // v5.5 «Вход после дна» для ячейки fair2 «edge <0 / 60-120с / 0.80-0.85»: после сигнала НЕ покупаем сразу, а ждём — bid токена падает до low, потом возвращается до buy — и тогда покупаем по ask
@@ -4280,11 +4335,13 @@ class ResearchLab {
     try {
       const cut = Date.now() - TJ_KEEP_MS;
       const cutB = Date.now() - TJ_BOUGHT_KEEP_MS;
-      let arr = [...this.tj.values()].filter((c) => c.created >= cut || (c.st === "bought" && c.created >= cutB));
-      const rest = arr.filter((c) => !(c.st === "bought" && c.created < cut));
+      const cutP = Date.now() - TJ_PAPER_KEEP_MS;
+      const quiet = new Set(TRADE_CFGS.filter((c) => c.quiet).map((c) => c.name)); // v33: «тихие» бумажные ТС — храним только их бумажные покупки (иначе журнал разрастётся), не считаем в TJ_MAX
+      let arr = [...this.tj.values()].filter((c) => quiet.has(c.cfg) ? (c.st === "paper" ? c.created >= cutP : c.created >= Date.now() - 30 * 60_000) : (c.created >= cut || (c.st === "bought" && c.created >= cutB)));
+      const rest = arr.filter((c) => !(c.st === "bought" && c.created < cut) && !quiet.has(c.cfg));
       if (rest.length > TJ_MAX) { const drop = new Set(rest.sort((a, b) => a.created - b.created).slice(0, rest.length - TJ_MAX)); arr = arr.filter((c) => !drop.has(c)); }
       // старые купленные (старше 72 ч) оставляем только с нужными для итогов полями
-      arr = arr.map((c) => c.st === "bought" && c.created < cut ? ({ k: c.k, cfg: c.cfg, coin: c.coin, side: c.side, slug: c.slug, close: c.close, sig: c.sig, sigPx: c.sigPx, want: c.want, st: c.st, at: c.at, px: c.px, sh: c.sh, usd: c.usd, won: c.won, pnl: c.pnl, created: c.created } as Tj) : c);
+      arr = arr.map((c) => (c.st === "bought" || quiet.has(c.cfg)) && c.created < cut ? ({ k: c.k, cfg: c.cfg, coin: c.coin, side: c.side, slug: c.slug, close: c.close, sig: c.sig, sigPx: c.sigPx, want: c.want, st: c.st, at: c.at, px: c.px, sh: c.sh, usd: c.usd, won: c.won, pnl: c.pnl, created: c.created } as Tj) : c);
       if (arr.length !== this.tj.size) { this.tj.clear(); for (const c of arr) this.tj.set(c.k, c); }
       fs.writeFileSync(TJ_FILE, JSON.stringify(arr));
       this.tjDirty = false;
@@ -4333,18 +4390,61 @@ class ResearchLab {
       console.log("[журнал] дописывание исходов не удалось:", (err as Error).message);
     } finally { this.tjRecovering = false; }
   }
+  /** v33: «лаб колл [группа] [N д]» — сводка по бумажным коллективам (n18, n19, n26, t7): сделки, победы, итог, дно, по дням. Для сверки со страницей. */
+  paperGroupsText(arg: string): string[] {
+    const toks = arg.split(/\s+/).filter(Boolean);
+    let days = 3; let only: string | null = null;
+    for (const t of toks) { const m = t.match(/^(\d+)\s*(д|дн|d)?$/); if (m) days = Math.max(1, Math.min(14, Number(m[1]))); else only = t.toLowerCase(); }
+    const PAGE_REF: Record<string, string> = { n18: "страница: +$21.7/день, ~469 сд/день, просадка −$29", n19: "страница: +$25.8/день, ~481 сд/день, просадка −$30", n26: "страница: +$39.3/день, ~858 сд/день, просадка −$50" };
+    const groups = [...new Set(TRADE_CFGS.filter((c) => c.quiet && c.group !== undefined).map((c) => c.group as string))].filter((g) => !only || g.toLowerCase() === only);
+    if (groups.length === 0) return ["Такой бумажной группы нет. Есть: " + [...new Set(TRADE_CFGS.filter((c) => c.quiet && c.group).map((c) => c.group))].join(", ")];
+    const dayMs = 86400_000, d0 = Math.floor(Date.now() / dayMs) * dayMs, from = d0 - (days - 1) * dayMs;
+    const out: string[] = [`📝 Бумажные коллективы за ${days} дн. (сутки по UTC, включая сегодня; ставка $1.1, только BTC+ETH). Это виртуальные сделки: реальных денег нет.`];
+    for (const g of groups) {
+      const names = TRADE_CFGS.filter((c) => c.group === g).map((c) => c.name);
+      const cards = [...this.tj.values()].filter((c) => names.includes(c.cfg) && c.st === "paper" && c.sig >= from);
+      const settled = cards.filter((c) => c.pnl !== undefined);
+      const wins = settled.filter((c) => (c.pnl as number) > 0).length;
+      const pnl = settled.reduce((a, c) => a + (c.pnl as number), 0);
+      const px = cards.length ? cards.reduce((a, c) => a + (c.px ?? 0), 0) / cards.length : 0;
+      const ord = [...settled].sort((a, b) => a.close - b.close);
+      let cum = 0, pk = 0, low = 0, dd = 0;
+      const perDay = new Map<string, { n: number; pnl: number }>();
+      for (const c of ord) {
+        cum += c.pnl as number; if (cum > pk) pk = cum; if (cum < low) low = cum; if (pk - cum > dd) dd = pk - cum;
+        const dk = new Date(c.close).toISOString().slice(0, 10); const r = perDay.get(dk) ?? { n: 0, pnl: 0 }; r.n++; r.pnl += c.pnl as number; perDay.set(dk, r);
+      }
+      const ref = PAGE_REF[g];
+      out.push(
+        `\n▸ ${g} (${names.length} ТС): сделок ${cards.length} (${(cards.length / days).toFixed(0)}/день)${cards.length - settled.length ? `, ещё идёт ${cards.length - settled.length}` : ""}, побед ${settled.length ? Math.round((wins / settled.length) * 100) : 0}%, ср. цена входа ${px.toFixed(3)}\n` +
+          `  итог ${tjMoney(pnl)} (${tjMoney(pnl / days)}/день), дно ${tjMoney(low)}, макс. просадка −$${dd.toFixed(2)}${ref ? `\n  ${ref}` : ""}\n` +
+          `  по дням: ${[...perDay.entries()].sort().map(([k, v]) => `${k.slice(5)} ${tjMoney(v.pnl)} (${v.n})`).join(" · ") || "—"}`,
+      );
+      for (const nm of names) {
+        const cs = cards.filter((c) => c.cfg === nm), st = cs.filter((c) => c.pnl !== undefined);
+        const w = st.filter((c) => (c.pnl as number) > 0).length;
+        const cf = TRADE_CFGS.find((c) => c.name === nm);
+        out.push(`   ${nm}: ${cs.length} сд., ${st.length ? Math.round((w / st.length) * 100) : 0}% побед, ${tjMoney(st.reduce((a, c) => a + (c.pnl as number), 0))} · ${cf ? `${cf.idea} ${cf.combo} вход ${(cf.entryPx ?? 0).toFixed(2)}` : ""}`);
+      }
+    }
+    out.push("\nСделки по одной: «лаб сделки <группа> 24» (например «лаб сделки n19 24»), одна ТС: «лаб сделки n19a 24». Пауза/пуск: «лаб тс выкл n19» / «лаб тс вкл n19».");
+    return [out.join("\n")];
+  }
+
   /** «лаб сделки [ТС] [N ч|N д] [все]» */
   tradesText(arg: string): string[] {
     const toks = arg.split(/\s+/).filter(Boolean);
     let cfg: string | null = null, hours = 24, all = false;
+    let set: Set<string> | null = null; // v33: имя группы (n19, k6, g2…) — показываем все ТС группы вместе
     for (const t of toks) {
       const m = t.match(/^(\d+)\s*(ч|час|h|д|дн|d)?$/);
       if (/^(все|all)$/.test(t)) all = true;
       else if (m) { const n = Number(m[1]); hours = m[2] && /^(д|дн|d)$/.test(m[2]) ? n * 24 : n; }
       else if (TRADE_CFGS.some((c) => c.name.toLowerCase() === t)) cfg = t;
+      else if (TRADE_CFGS.some((c) => c.group !== undefined && c.group.toLowerCase() === t)) { cfg = t; set = new Set(TRADE_CFGS.filter((c) => c.group !== undefined && c.group.toLowerCase() === t).map((c) => c.name.toLowerCase())); }
     }
-    hours = Math.max(1, Math.min(72, hours));
-    return tjFormat([...this.tj.values()], { cfg, hours, all, now: Date.now() });
+    hours = Math.max(1, Math.min(168, hours));
+    return tjFormat([...this.tj.values()], { cfg, set, hours, all, now: Date.now() });
   }
 
   /** v22: «лаб итог [вчера|24ч]» — картинка с итогом дня по журналу сделок (только чтение). */
@@ -4384,7 +4484,7 @@ class ResearchLab {
       `до закрытия ${e.sec}с, z ${e.z != null ? e.z.toFixed(2) : "—"}, Binance ${ratio !== null ? `${(ratio * 100).toFixed(0)}%` : "—"} от потока, ~${shares.toFixed(2)} акций${extra ? `, ${extra}` : ""}\n` +
       `${market.eventSlug}`;
     console.log(text.replace(/\n/g, " | "));
-    this.onPaperText?.(text);
+    if (!cfg.quiet) this.onPaperText?.(text);
   }
 
   // ───── v3.7: реальная торговля ─────
@@ -4838,8 +4938,10 @@ class ResearchLab {
     }
     for (const k of [...this.enWatch.keys()]) if (k.indexOf(`|${slug}|`) >= 0) this.enWatch.delete(k);
     for (const e of p.entries) {
-      const cfg = cfgFor(e.idea, e.combo);
-      if (cfg === undefined) continue;
+     // v33: у одной ячейки может быть несколько ТС (разные уровни входа / разные коллективы) — рассчитываем КАЖДУЮ, а не только первую
+     const first = cfgFor(e.idea, e.combo);
+     for (const cfg of cfgsFor(e.idea, e.combo)) {
+      if (cfg !== first && !cfg.paper) continue; // для реальных ТС поведение прежнее (только первая ТС ячейки); остальные ТС ячейки считаем только если они бумажные
       if (this.tradeSkipped.delete(`${cfg.name}|${slug}|${e.side}`)) continue; // условие входа не выполнено (или дневной лимит) — стратегия там не торговала
       if (!cfg.on && !this.liveSlugs.has(`${cfg.name}|${slug}`)) continue; // стратегия выключена
       const won = e.side === winner;
@@ -4863,7 +4965,8 @@ class ResearchLab {
       { const tjp = this.tj.get(this.tjKey(cfg.name, slug, e.side)); if (tjp) { tjp.pnl = pnl; tjp.won = won; this.tjDirty = true; } }
       const text = `${won ? "✅" : "❌"} LAB БЫ: итог [${e.idea}${cfg.entryPx !== undefined ? `/${cfg.name}` : ""}] ${COIN_SHORT[e.coin] ?? e.coin} ${e.side} по ${buyPx.toFixed(3)}: ${won ? "победа" : "проигрыш"} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)} (${slug})`;
       console.log(text);
-      this.onPaperText?.(text);
+      if (!cfg.quiet) this.onPaperText?.(text);
+     }
     }
   }
 
@@ -6540,6 +6643,7 @@ class ResearchLab {
       "лаб лимитки — бумажная проверка идей про прострелы по живому стакану: «лаб лимитки», «лаб лимитки C01», «лаб лимитки сброс»",
       "лаб дни — картинка «день за днём» (зелёные/красные дни, лучший/худший): «лаб дни», «лаб дни 14», «лаб дни неделя»",
       "лаб итог — картинка с итогом дня: прибыль, график, по ТС, что не купили и почему; «лаб итог вчера», «лаб итог 24ч», «лаб итог 2д / 3д / неделя / месяц / 10д»",
+      "лаб колл [n18|n19|n26|t7] [N д] — сводка по бумажным коллективам (виртуальные сделки, без денег): сделки, победы, итог, дно, по дням; смотреть сделки: «лаб сделки n19 24»",
       "лаб сделки — журнал сделок для сверки со страницей: во сколько купили, что не купили (цена убежала / ошибка биржи), что не дошло до цены; «лаб сделки e1», «лаб сделки e1 12ч», «лаб сделки все» (с пропусками по фильтрам)",
       "лаб бэкап — копия данных и настроек в Telegram прямо сейчас (когда нет тома Railway; сама делается каждые 3 часа). Перед деплоем: «лаб бэкап»",
       "лаб минимум — бесплатно: какой минимальный размер ордера объявляет биржа",
@@ -6907,6 +7011,7 @@ const SHADOW_PX = Number(process.env.LAB_SHADOW_PX ?? "0.87"); // v18: тене�
 const TJ_FILE = path.resolve(path.dirname(LIVE_CFG_FILE), "lab-trades-log.json");
 const TJ_KEEP_MS = 72 * 3600_000;
 const TJ_MAX = 4000;
+const TJ_PAPER_KEEP_MS = Number(process.env.LAB_TJ_PAPER_DAYS ?? "7") * 86400_000; // v33: бумажные покупки «тихих» ТС (n18, n19, n26, t7) храним столько дней
 const TJ_BOUGHT_KEEP_MS = Number(process.env.LAB_TJ_DAYS ?? "35") * 86400_000; // v23: купленные сделки (для «лаб итог неделя/месяц») храним дольше, в сокращённом виде
 const TJ_TZ = Number(process.env.LAB_TZ_HOURS ?? "7"); // часовой пояс для времени в «лаб сделки» (по умолчанию Бангкок, UTC+7)
 
@@ -7305,9 +7410,9 @@ function tjSettleCards(cards: Iterable<Tj>, slug: string, winner: "Up" | "Down",
 }
 
 /** Текст «лаб сделки»: строки по времени (как на странице: время покупки / момент, когда цена дошла) + сводка. */
-function tjFormat(cards: Tj[], opts: { cfg: string | null; hours: number; all: boolean; now: number }): string[] {
+function tjFormat(cards: Tj[], opts: { cfg: string | null; set?: Set<string> | null; hours: number; all: boolean; now: number }): string[] {
   const from = opts.now - opts.hours * 3600_000;
-  let list = cards.filter((c) => c.sig >= from && (opts.cfg === null || c.cfg.toLowerCase() === opts.cfg));
+  let list = cards.filter((c) => c.sig >= from && (opts.set ? opts.set.has(c.cfg.toLowerCase()) : (opts.cfg === null || c.cfg.toLowerCase() === opts.cfg)));
   const hidden = list.filter((c) => c.st === "skip").length;
   if (!opts.all) list = list.filter((c) => c.st !== "skip");
   const when = (c: Tj): number => c.at ?? c.missAt ?? c.sig;
@@ -7757,6 +7862,11 @@ async function pollTelegramCommands(
           const rep = await lab.dayReportParts(text.replace(/^лаб итог/, ""));
           const sent = rep.png && botToken && chatId ? await sendPhotoToTelegram(botToken, chatId, rep.png, rep.caption) : false;
           if (!sent) await telegram?.send(escapeTelegramHtml(rep.text + (rep.png === null ? "\n\n(картинку нарисовать не получилось: нужен пакет @napi-rs/canvas — он в package.json как необязательный)" : `\n\n(картинка нарисована, но Telegram её не принял: ${lastPhotoErr || "нет токена/чата"})`)));
+          continue;
+        }
+
+        if (text === "лаб колл" || text.startsWith("лаб колл ")) {
+          for (const part of lab.paperGroupsText(text.replace(/^лаб колл/, "").trim())) await telegram?.send(escapeTelegramHtml(part));
           continue;
         }
 
