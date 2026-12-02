@@ -228,12 +228,14 @@ const TRADE_CFGS: TradeCfg[] = [
   // ══ v31: новый коллектив из 2 ТС (по правилам со страницы, «одна сделка на рынок» выключена, ВСЕ монеты, РЕАЛЬНЫЕ, ставка $1.1).
   // Сигнал при ask 0.85-0.90, вход «по 84¢» = цена должна ОПУСТИТЬСЯ до уровня (ветка «падение» особого входа, как на странице). Группа g2: «лаб тс выкл g2».
   {
-    name: "g1", group: "g2", idea: "fair2", combo: "edge <0 / 60-120с / 0.85-0.90", label: "Коллектив G2 · g1: СЦ σ120с, edge<0, 60-120с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), все монеты",
+    name: "g1", group: "g2", idea: "fair2", combo: "edge <0 / 60-120с / 0.85-0.90", label: "Коллектив G2 · g1: СЦ σ120с, edge<0, 60-120с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), только BTC+ETH",
     size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.84, exact: true, sizeRefPrice: 0.84, cap: enCapOf(0.84),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum", // v32: только BTC+ETH (на SOL/XRP/DOGE страница видит вход, которого в реальном стакане нет)
   },
   {
-    name: "g2", group: "g2", idea: "fair1", combo: "edge <0 / 180-240с / 0.85-0.90", label: "Коллектив G2 · g2: СЦ σ60с, edge<0, 180-240с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), все монеты",
+    name: "g2", group: "g2", idea: "fair1", combo: "edge <0 / 180-240с / 0.85-0.90", label: "Коллектив G2 · g2: СЦ σ60с, edge<0, 180-240с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), только BTC+ETH",
     size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.84, exact: true, sizeRefPrice: 0.84, cap: enCapOf(0.84),
+    filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum", // v32: только BTC+ETH (на SOL/XRP/DOGE страница видит вход, которого в реальном стакане нет)
   },
   // ══ v19: два БУМАЖНЫХ замера (реальных денег нет) — найдены «перебором коллективов» на странице: проверка на новых днях. Живут рядом с e1, ничего не трогают.
   {
@@ -1999,6 +2001,52 @@ class ResearchLab {
       }
     } else {
       L.push("Покупка не заполнилась — деньги не потрачены.");
+    }
+    return L.join("\n");
+  }
+
+  /** v32 «лаб проба лимит»: БЕЗ ПОТЕРЬ — ставит маленькую лимитную заявку (~$1) далеко ниже рынка (она не может исполниться) и сразу её снимает. Цель — узнать, принимает ли биржа лимитку меньше 5 акций, и как выглядит ответ про заявку. */
+  async probeRestText(): Promise<string> {
+    if (!this.clob) return "Торговый клиент не подключён — проба невозможна.";
+    const list = [...this.activeMarkets.values()].filter((m) => m.closeTimeMs - Date.now() > 100000);
+    let pick: { m: CryptoUpDownMarket; tok: string; side: string; ask: number; bid: number } | null = null;
+    for (const m of list) {
+      for (const [sd, tok] of [["Up", m.upTokenId], ["Down", m.downTokenId]] as const) {
+        const b = await fetchBook(tok);
+        if (b && b.ask !== null && b.bid !== null && b.bid >= 0.3 && b.ask - b.bid <= 0.03) { pick = { m, tok, side: sd, ask: b.ask, bid: b.bid }; break; }
+      }
+      if (pick) break;
+    }
+    if (!pick) return "Не нашёл подходящий рынок (нужен токен с bid от 30¢ и до закрытия больше 100с). Повтори через минуту.";
+    const price = Math.max(0.05, Math.round((pick.bid - 0.25) * 100) / 100); // заведомо ниже рынка — не исполнится
+    const size = Math.ceil((1.1 / price) * 100) / 100;
+    const L: string[] = [`🧪 Проба лимитки: ${pick.m.eventSlug} ${pick.side}, bid ${pick.bid}, ask ${pick.ask}. Ставлю заявку на покупку ${size} акций по ${price} (≈$${(size * price).toFixed(2)}, ниже рынка — не исполнится).`];
+    let orderId: string | undefined;
+    try {
+      const resp: any = await this.clob.placeGtcLimitOrder({ tokenId: pick.tok, side: Side.BUY, price, size, offsetPct: 0, allowBelowMin: true });
+      orderId = resp?.orderId;
+      L.push(`ЗАЯВКА: ✅ БИРЖА ПРИНЯЛА лимитку (${size} акций). Ответ: ${JSON.stringify(resp).slice(0, 240)}`);
+    } catch (err) {
+      L.push(`ЗАЯВКА: ОТКАЗ — ${(err as Error).message}`);
+      L.push("Вывод: лимитную заявку такого маленького размера биржа не принимает (см. причину выше).");
+      return L.join("\n");
+    }
+    if (orderId) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const o: any = await this.clob.getOrder(orderId);
+        L.push(`СТАТУС: ${JSON.stringify(o).slice(0, 420)}`);
+      } catch (err) {
+        L.push(`СТАТУС: не получил — ${(err as Error).message}`);
+      }
+      try {
+        const c: any = await this.clob.cancelOrders([orderId]);
+        L.push(`ОТМЕНА: ${JSON.stringify(c).slice(0, 200)}`);
+      } catch (err) {
+        L.push(`ОТМЕНА: ОШИБКА — ${(err as Error).message}. ⚠️ Заявка могла остаться: сними вручную на сайте (она ниже рынка, шанс исполнения нулевой).`);
+      }
+    } else {
+      L.push("⚠️ Биржа не вернула номер заявки — проверь открытые заявки на сайте и сними вручную (она ниже рынка).");
     }
     return L.join("\n");
   }
@@ -6495,6 +6543,7 @@ class ResearchLab {
       "лаб сделки — журнал сделок для сверки со страницей: во сколько купили, что не купили (цена убежала / ошибка биржи), что не дошло до цены; «лаб сделки e1», «лаб сделки e1 12ч», «лаб сделки все» (с пропусками по фильтрам)",
       "лаб бэкап — копия данных и настроек в Telegram прямо сейчас (когда нет тома Railway; сама делается каждые 3 часа). Перед деплоем: «лаб бэкап»",
       "лаб минимум — бесплатно: какой минимальный размер ордера объявляет биржа",
+      "лаб проба лимит — без потерь: ставит мелкую лимитную заявку ниже рынка и сразу снимает (узнать, принимает ли биржа лимитки меньше 5 акций)",
       "лаб проба — проверка покупки меньше 5 акций (РЕАЛЬНЫЕ ~$1, спросит подтверждение); «лаб проба да sol» — то же на конкретной монете (btc/eth/sol/xrp/doge)",
       "лаб после [дней] — что происходит с токенами после закрытия окна до резолва (замер, без покупок)",
       "лаб тест — бумажные тесты ТС со стопами/входами после дна (без покупок): «лаб тест», «лаб тест T01», «лаб тест сброс»",
@@ -7719,6 +7768,11 @@ async function pollTelegramCommands(
 
         if (text === "лаб минимум") {
           await telegram?.send(escapeTelegramHtml(await lab.minInfoText()));
+          continue;
+        }
+
+        if (text === "лаб проба лимит") {
+          await telegram?.send(escapeTelegramHtml(await lab.probeRestText()));
           continue;
         }
 
