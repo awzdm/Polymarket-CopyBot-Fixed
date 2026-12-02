@@ -195,35 +195,45 @@ const TRADE_CFGS: TradeCfg[] = [
   },
   // ══ v14: ТС «e1» — «особый вход по 0.85» (только BTC+ETH): Справедливая цена σ120с, edge<0, 180-240с, ask 0.70-0.80; покупка, только когда цена дойдёт до 0.85 (как «Особые новые условия» на странице). Цели дня нет.
   {
-    name: "e1", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "ТС e1: СЦ σ120с, edge<0, 180-240с, сигнал ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
+    name: "e1", group: "k6", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "ТС e1: СЦ σ120с, edge<0, 180-240с, сигнал ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.85, exact: true, sizeRefPrice: 0.85, cap: EN_CAP,
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum", // v14: только BTC+ETH — на SOL/XRP биржа отвергает подпись ордера («invalid POLY_1271 signature»)
   },
   // ══ v21: коллектив из 6 ТС (как на странице, «одна сделка на рынок» выключена): МЭЙН = e1 (0.85), остальные пять ниже. Все РЕАЛЬНЫЕ, ставка $1 на ТС.
   {
-    name: "c1", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c1: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
+    name: "c1", group: "k6", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c1: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.85, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.85, exact: true, sizeRefPrice: 0.85, cap: enCapOf(0.85),
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
   },
   {
-    name: "c2", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "Коллектив К6 · c2: СЦ σ120с, edge<0, 180-240с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    name: "c2", group: "k6", idea: "fair2", combo: "edge <0 / 180-240с / 0.70-0.80", label: "Коллектив К6 · c2: СЦ σ120с, edge<0, 180-240с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
   },
   {
-    name: "c3", idea: "fair1", combo: "edge <0 / 60-120с / 0.70-0.80", label: "Коллектив К6 · c3: СЦ σ60с, edge<0, 60-120с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    name: "c3", group: "k6", idea: "fair1", combo: "edge <0 / 60-120с / 0.70-0.80", label: "Коллектив К6 · c3: СЦ σ60с, edge<0, 60-120с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
   },
   {
-    name: "c4", idea: "fair2", combo: "edge 6%+ / 30-60с / 0.70-0.80", label: "Коллектив К6 · c4: СЦ σ120с, edge 6%+, 30-60с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    name: "c4", group: "k6", idea: "fair2", combo: "edge 6%+ / 30-60с / 0.70-0.80", label: "Коллектив К6 · c4: СЦ σ120с, edge 6%+, 30-60с, ask 0.70-0.80, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
   },
   {
-    name: "c5", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c5: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
+    name: "c5", group: "k6", idea: "fair2", combo: "edge <0 / 60-120с / 0.60-0.70", label: "Коллектив К6 · c5: СЦ σ120с, edge<0, 60-120с, ask 0.60-0.70, ОСОБЫЙ ВХОД по 0.82, только BTC+ETH",
     size: 1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+  },
+  // ══ v31: новый коллектив из 2 ТС (по правилам со страницы, «одна сделка на рынок» выключена, ВСЕ монеты, РЕАЛЬНЫЕ, ставка $1.1).
+  // Сигнал при ask 0.85-0.90, вход «по 84¢» = цена должна ОПУСТИТЬСЯ до уровня (ветка «падение» особого входа, как на странице). Группа g2: «лаб тс выкл g2».
+  {
+    name: "g1", group: "g2", idea: "fair2", combo: "edge <0 / 60-120с / 0.85-0.90", label: "Коллектив G2 · g1: СЦ σ120с, edge<0, 60-120с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), все монеты",
+    size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.84, exact: true, sizeRefPrice: 0.84, cap: enCapOf(0.84),
+  },
+  {
+    name: "g2", group: "g2", idea: "fair1", combo: "edge <0 / 180-240с / 0.85-0.90", label: "Коллектив G2 · g2: СЦ σ60с, edge<0, 180-240с, ask 0.85-0.90, ОСОБЫЙ ВХОД по 0.84 (на падении), все монеты",
+    size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: 0.84, exact: true, sizeRefPrice: 0.84, cap: enCapOf(0.84),
   },
   // ══ v19: два БУМАЖНЫХ замера (реальных денег нет) — найдены «перебором коллективов» на странице: проверка на новых днях. Живут рядом с e1, ничего не трогают.
   {
@@ -6940,7 +6950,7 @@ const dm = (x: number): string => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed
 function dayRepText(r: DayRep): string {
   const wr = r.wins + r.losses > 0 ? Math.round((r.wins / (r.wins + r.losses)) * 100) : 0;
   const lines = [`📊 ${r.title}`, r.sub, ``, `Итог ${dm(r.pnl)} · куплено ${r.n}: ${r.wins} побед / ${r.losses} проигр. (${wr}%)${r.pending ? `, ещё идёт ${r.pending}` : ""} · ср. цена ${r.avgPx ? r.avgPx.toFixed(3) : "—"}`];
-  if (r.pg) lines.push(``, `Страница бы: ${dm(r.pg.page)} · бот: ${dm(r.pg.bot)}${r.pg.page > 0.005 ? ` (${Math.round((r.pg.bot / r.pg.page) * 100)}%)` : ""}`);
+  if (r.pg) lines.push(``, `Идеал (вход по уровню): ${dm(r.pg.page)} · бот: ${dm(r.pg.bot)}${r.pg.page > 0.005 && r.pg.bot >= 0 ? ` (${Math.round((r.pg.bot / r.pg.page) * 100)}%)` : ""}`);
   if (r.byCoin.length || r.bySide.length) lines.push(`Монеты/стороны: ` + [...r.byCoin, ...r.bySide].map((g) => `${g.label} ${dm(g.pnl)} (${g.n})`).join(" · "));
   if (r.perCfg.length) lines.push(``, `По ТС: ` + r.perCfg.map((c) => `${c.name} ${dm(c.pnl)} (${c.n})`).join(" · "));
   if (r.skips.length) { lines.push(``, `Не купили: ${r.skipN}`); for (const s of r.skips) lines.push(` • ${s.label}: ${s.n} (если бы купили: ${dm(s.wp)})`); }
@@ -7013,10 +7023,10 @@ async function dayRepPng(r: DayRep): Promise<Buffer | null> {
     if (hasPg && r.pg) {
       const g = r.pg;
       ctx.fillStyle = C.card; rr(PAD, y, W - 2 * PAD, 180, 24); ctx.fill();
-      txt("Бот и страница", PAD + 28, y + 42, 26, C.text, true);
+      txt("Бот и идеал (без проскальзывания и пропусков)", PAD + 28, y + 42, 26, C.text, true);
       const pc = g.page > 0.005 ? Math.round((g.bot / g.page) * 100) : null;
-      txt(`страница: ${dm(g.page)}`, PAD + 28, y + 88, 30, C.mut, true);
-      txt(`бот: ${dm(g.bot)}${pc !== null ? ` · ${pc}% от страницы` : ""}`, PAD + 28, y + 128, 30, g.bot >= 0 ? C.up : C.dn, true);
+      txt(`идеал (вход по уровню): ${dm(g.page)}`, PAD + 28, y + 88, 30, C.mut, true);
+      txt(`бот: ${dm(g.bot)}${pc !== null && pc >= 0 ? ` · ${pc}% от идеала` : ""}`, PAD + 28, y + 128, 30, g.bot >= 0 ? C.up : C.dn, true);
       // из чего сложилась разница бот − страница (сумма строк = разница)
       const why: string[] = [];
       if (Math.abs(g.slip) >= 0.005) why.push(`вход ${dm(-g.slip)}`);
