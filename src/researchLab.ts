@@ -219,6 +219,19 @@ const PAPER_CFGS: TradeCfg[] = [
     ["fair2", "edge <0 / до 30с / 0.93-0.96", 82],
   ]),
 ];
+// ══ v35: РЕАЛЬНЫЕ ТС коллектива №24 («Перебор 02.12», 4 ТС, только BTC+ETH, вход «реально»). ВЫКЛЮЧЕНЫ по умолчанию: включить «лаб тс вкл r24».
+// Четвёртая ТС коллектива (СЦ σ120с, edge<0, 60-120с, 0.85-0.90, вход 84¢) — это уже существующая «g1»: включается отдельно «лаб тс вкл g1».
+const R24_ROWS: Array<[string, string, number]> = [
+  ["fair2", "edge <0 / 60-120с / 0.93-0.96", 90],
+  ["fair2", "edge <0 / 180-240с / 0.80-0.85", 80],
+  ["fair1", "edge 6%+ / 180-240с / 0.85-0.90", 84],
+];
+const R24_CFGS: TradeCfg[] = R24_ROWS.map(([idea, combo, lvl], i) => ({
+  name: `r24${String.fromCharCode(97 + i)}`, group: "r24", idea, combo,
+  label: `Коллектив №24 · r24${String.fromCharCode(97 + i)}: ${PAPER_IDEA_NAME[idea] ?? idea}, ${combo}, ОСОБЫЙ ВХОД по ${(lvl / 100).toFixed(2)}, только BTC+ETH (реально)`,
+  size: 1.1, on: false, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: lvl / 100, exact: true, sizeRefPrice: lvl / 100, cap: enCapOf(lvl / 100),
+  filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+}));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
@@ -301,6 +314,7 @@ const TRADE_CFGS: TradeCfg[] = [
     size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Solana",
   },
+  ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
 ];
 /** v6: стратегии по имени, «все» или имени группы (например «kol»). */
@@ -311,7 +325,7 @@ const cfgsFor = (idea: string, combo: string): TradeCfg[] => {
   const f = cfgFor(idea, combo);
   if (f === undefined) return [];
   // v33: если первая ТС ячейки без «особого входа» (например p4), новые тихие бумажные ТС той же ячейки (n19b, n26b) всё равно должны получать сигнал; для остальных ТС поведение прежнее
-  if (f.entryPx === undefined) return [f, ...TRADE_CFGS.filter((c) => c !== f && c.quiet === true && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
+  if (f.entryPx === undefined) return [f, ...TRADE_CFGS.filter((c) => c !== f && (c.quiet === true || c.group === "r24") && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
   return [f, ...TRADE_CFGS.filter((c) => c !== f && c.entryPx !== undefined && c.idea === idea && c.combo === combo)];
 };
 // v5.5 «Вход после дна» для ячейки fair2 «edge <0 / 60-120с / 0.80-0.85»: после сигнала НЕ покупаем сразу, а ждём — bid токена падает до low, потом возвращается до buy — и тогда покупаем по ask
@@ -4941,7 +4955,7 @@ class ResearchLab {
      // v33: у одной ячейки может быть несколько ТС (разные уровни входа / разные коллективы) — рассчитываем КАЖДУЮ, а не только первую
      const first = cfgFor(e.idea, e.combo);
      for (const cfg of cfgsFor(e.idea, e.combo)) {
-      if (cfg !== first && !cfg.paper) continue; // для реальных ТС поведение прежнее (только первая ТС ячейки); остальные ТС ячейки считаем только если они бумажные
+      if (cfg !== first && !cfg.paper && cfg.group !== "r24") continue; // для реальных ТС поведение прежнее (только первая ТС ячейки); остальные ТС ячейки считаем только если они бумажные
       if (this.tradeSkipped.delete(`${cfg.name}|${slug}|${e.side}`)) continue; // условие входа не выполнено (или дневной лимит) — стратегия там не торговала
       if (!cfg.on && !this.liveSlugs.has(`${cfg.name}|${slug}`)) continue; // стратегия выключена
       const won = e.side === winner;
