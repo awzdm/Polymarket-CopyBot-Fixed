@@ -3664,8 +3664,8 @@ class ResearchLab {
             this.paperBuy(idea, market, side, entryRec, getRatioOf("b"), tcfg, "виртуально: на этот рынок и сторону уже купила другая ТС коллектива (общий дедуп, как на странице); результат идёт только в цель этой ТС");
           } else {
             if (gk !== null) this.groupTaken.add(gk);
-            if (this.liveEnabled && this.clob && !tcfg.paper) void this.liveBuy(idea, market, side, entryRec, getRatioOf("b"));
-            else this.paperBuy(idea, market, side, entryRec, getRatioOf("b"));
+            if (this.liveEnabled && this.clob && !tcfg.paper) void this.liveBuy(idea, market, side, entryRec, getRatioOf("b"), tcfg); // v35: покупаем именно ЭТОЙ ТС (раньше бралась первая ТС ячейки — r24b ушла бы как p4)
+            else this.paperBuy(idea, market, side, entryRec, getRatioOf("b"), tcfg);
           }
         }
       }
