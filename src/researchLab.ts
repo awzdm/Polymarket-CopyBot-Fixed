@@ -232,6 +232,19 @@ const R24_CFGS: TradeCfg[] = R24_ROWS.map(([idea, combo, lvl], i) => ({
   size: 1.1, on: false, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: lvl / 100, exact: true, sizeRefPrice: lvl / 100, cap: enCapOf(lvl / 100),
   filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
 }));
+// ══ v36: РЕАЛЬНЫЙ коллектив «w3» (3 ТС, вход по 0.90, ставка $1.1, только BTC+ETH). Единственный включённый: при первом запуске этой версии все остальные ТС выключаются (разовая миграция __v36).
+// Вход по 0.90 при сигнале ask 0.60-0.80 = цена должна ВЫРАСТИ до уровня (ветка «рост» особого входа). Выключить: «лаб тс выкл w3». Смотреть: «лаб сделки w3 24».
+const W3_ROWS: Array<[string, string, number]> = [
+  ["model", "сила 0.5-1 / 120-180с / 0.60-0.70", 90],
+  ["model", "сила 1-1.5 / 60-120с / 0.70-0.80", 90],
+  ["fair1", "edge 6%+ / 60-120с / 0.70-0.80", 90],
+];
+const W3_CFGS: TradeCfg[] = W3_ROWS.map(([idea, combo, lvl], i) => ({
+  name: `w3${String.fromCharCode(97 + i)}`, group: "w3", idea, combo,
+  label: `Коллектив W3 · w3${String.fromCharCode(97 + i)}: ${PAPER_IDEA_NAME[idea] ?? idea}, ${combo}, ОСОБЫЙ ВХОД по ${(lvl / 100).toFixed(2)} (на росте), только BTC+ETH (реально)`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: lvl / 100, exact: true, sizeRefPrice: lvl / 100, cap: enCapOf(lvl / 100),
+  filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+}));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
@@ -314,6 +327,7 @@ const TRADE_CFGS: TradeCfg[] = [
     size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.82, exact: true, sizeRefPrice: 0.82, cap: enCapOf(0.82),
     filter: (e) => e.coin === "Solana",
   },
+  ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
 ];
@@ -351,7 +365,7 @@ const stakeTxt = (c: TradeCfg): string => (c.shares !== undefined && c.shares > 
 const limitsTxt = (c: TradeCfg): string => `цель ${(c.goalW ?? 0) > 0 ? `${c.goalW} приб. сделк.` : c.goalP > 0 ? `+$${c.goalP}` : "выкл"}, стоп ${c.goalL > 0 ? `−$${c.goalL}` : "выкл"}`;
 const LIVE_CFG_FILE = path.resolve(process.env.LAB_DATA_PATH || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd(), "lab-live-config.json");
 // v9: ОБЩИЙ дневной стоп — сумма закрытых результатов всех ТС за день (UTC) ≤ −$4.5 → никто не покупает до 00:00 UTC (env LAB_TOTAL_STOP, 0 = выкл)
-const TOTAL_STOP = Number(process.env.LAB_TOTAL_STOP ?? "9");
+const TOTAL_STOP = Number(process.env.LAB_TOTAL_STOP ?? "8");
 const DAY_STATE_FILE = path.resolve(path.dirname(LIVE_CFG_FILE), "lab-day-state.json");
 function loadDayState(): Map<string, { day: number; real: number; told: boolean; wins?: number; wq?: number[]; stopW?: boolean; virt?: number }> {
   const m = new Map<string, { day: number; real: number; told: boolean; wins?: number; wq?: number[]; stopW?: boolean; virt?: number }>();
@@ -543,9 +557,23 @@ function loadLiveCfg(): void {
       applyV9();
       v3Pending = true;
     }
+    // v36 (разовая миграция): торгует ТОЛЬКО коллектив w3 (w3a, w3b, w3c): ставка $1.1, без дневной цели; все остальные ТС (в т.ч. бумажные) выключены
+    if (!o.__v36) {
+      for (const c of TRADE_CFGS) {
+        const mine = c.group === "w3";
+        c.on = mine;
+        if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
+      }
+      v3Pending = true;
+    }
   } catch {
     /* файла ещё нет — настройки по умолчанию */
     applyV9();
+    for (const c of TRADE_CFGS) {
+      const mine = c.group === "w3"; // v36: на чистом диске тоже торгует только w3
+      c.on = mine;
+      if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
+    }
   }
   if (v3Pending) saveLiveCfg();
 }
@@ -563,6 +591,7 @@ function saveLiveCfg(): void {
     o.__v10 = true;
     o.__v11 = true;
     o.__v12 = true;
+    o.__v36 = true;
     o.__dip = { ...DIP };
     fs.writeFileSync(LIVE_CFG_FILE, JSON.stringify(o));
     tgbSettingsSoon(); // v15: копия настроек в Telegram (если нет тома)
