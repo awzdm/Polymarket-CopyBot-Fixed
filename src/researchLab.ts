@@ -7701,7 +7701,10 @@ function startPageServer(): void {
           // v38: архив распаковываем потоком во ВРЕМЕННУЮ папку контейнера (не на постоянный диск), потом копируем на диск только недостающие файлы и сразу удаляем исходники — так диск не нужен «втрое»
           const tmpRoot = path.join(os.tmpdir(), `lab-restore-${Date.now()}`);
           const freeMb = (): number | null => { try { const st = fs.statfsSync(base); return Math.round((st.bavail * st.bsize) / 1048576); } catch { return null; } };
-          let added = 0, skipped = 0, bytes = 0;
+          let added = 0, skipped = 0, bytes = 0, old = 0;
+          // v39: ?days=N — залить только последние N дней (по дате в имени файла lab-ГГГГ-ММ-ДД…); файлы без даты в этом режиме пропускаются. Нужно, когда диск маленький (500 МБ)
+          const dN = Math.floor(Number(url.searchParams.get("days") ?? "0")) || 0;
+          const cutDay = dN > 0 ? new Date(Date.now() - (dN - 1) * 86400_000).toISOString().slice(0, 10) : "";
           try {
             const ex = path.join(tmpRoot, "x");
             fs.mkdirSync(ex, { recursive: true });
@@ -7726,6 +7729,10 @@ function startPageServer(): void {
                   if (!TGB_DIRS.includes(r2.split("/")[0])) { fs.unlinkSync(a2); continue; }
                   const dst = path.resolve(base, r2);
                   if (!dst.startsWith(base + path.sep)) { fs.unlinkSync(a2); continue; }
+                  if (cutDay) {
+                    const dm = /(\d{4}-\d{2}-\d{2})/.exec(name);
+                    if (!dm || dm[1] < cutDay) { old++; fs.unlinkSync(a2); continue; }
+                  }
                   if (fs.existsSync(dst)) { skipped++; fs.unlinkSync(a2); continue; }
                   fs.mkdirSync(path.dirname(dst), { recursive: true });
                   try {
@@ -7744,7 +7751,7 @@ function startPageServer(): void {
             pageCache.clear();
             pageJobs.clear();
             console.log(`[restore] залит бэкап: добавлено ${added} файлов (${(bytes / 1048576).toFixed(1)} МБ), уже были ${skipped}`);
-            res.end(JSON.stringify({ ok: true, added, skipped, mb: Math.round(bytes / 1048576), freeMb: freeMb() }));
+            res.end(JSON.stringify({ ok: true, added, skipped, old, mb: Math.round(bytes / 1048576), freeMb: freeMb() }));
           } catch (e) {
             const m = (e as Error).message;
             const noSpace = /ENOSPC|No space|space left/i.test(m);
