@@ -7698,28 +7698,24 @@ function startPageServer(): void {
             return;
           }
           const base = path.resolve(STORAGE_DIR);
-          const tmpRoot = path.join(base, `restore-tmp-${Date.now()}`);
+          // v38: архив распаковываем потоком во ВРЕМЕННУЮ папку контейнера (не на постоянный диск), потом копируем на диск только недостающие файлы и сразу удаляем исходники — так диск не нужен «втрое»
+          const tmpRoot = path.join(os.tmpdir(), `lab-restore-${Date.now()}`);
+          const freeMb = (): number | null => { try { const st = fs.statfsSync(base); return Math.round((st.bavail * st.bsize) / 1048576); } catch { return null; } };
+          let added = 0, skipped = 0, bytes = 0;
           try {
-            fs.mkdirSync(tmpRoot, { recursive: true });
-            const tgz = path.join(tmpRoot, "in.tar.gz");
             const ex = path.join(tmpRoot, "x");
-            fs.mkdirSync(ex);
+            fs.mkdirSync(ex, { recursive: true });
             await new Promise<void>((resolve, reject) => {
-              const ws = fs.createWriteStream(tgz);
-              req.pipe(ws);
-              ws.on("finish", () => resolve());
-              ws.on("error", reject);
-              req.on("error", reject);
-              req.on("aborted", () => reject(new Error("загрузка прервана")));
-            });
-            await new Promise<void>((resolve, reject) => {
-              const t = spawn("tar", ["xzf", tgz, "-C", ex]);
+              const t = spawn("tar", ["xzf", "-", "-C", ex]);
               let err = "";
               t.stderr.on("data", (d) => { if (err.length < 300) err += String(d); });
+              t.stdin.on("error", () => { /* tar мог закрыться раньше — ошибку скажет close */ });
               t.on("error", reject);
-              t.on("close", (c) => (c === 0 ? resolve() : reject(new Error("не распаковался архив: " + err.slice(0, 200)))));
+              t.on("close", (c) => (c === 0 ? resolve() : reject(new Error("не распаковался архив (на временном диске контейнера): " + err.slice(0, 200)))));
+              req.on("error", reject);
+              req.on("aborted", () => reject(new Error("загрузка прервана")));
+              req.pipe(t.stdin);
             });
-            let added = 0, skipped = 0, bytes = 0;
             const walk = (abs: string, rel: string): void => {
               for (const name of fs.readdirSync(abs)) {
                 const a2 = path.join(abs, name);
@@ -7727,12 +7723,18 @@ function startPageServer(): void {
                 const st = fs.lstatSync(a2);
                 if (st.isDirectory()) walk(a2, r2);
                 else if (st.isFile()) {
-                  if (!TGB_DIRS.includes(r2.split("/")[0])) continue;
+                  if (!TGB_DIRS.includes(r2.split("/")[0])) { fs.unlinkSync(a2); continue; }
                   const dst = path.resolve(base, r2);
-                  if (!dst.startsWith(base + path.sep)) continue;
-                  if (fs.existsSync(dst)) { skipped++; continue; }
+                  if (!dst.startsWith(base + path.sep)) { fs.unlinkSync(a2); continue; }
+                  if (fs.existsSync(dst)) { skipped++; fs.unlinkSync(a2); continue; }
                   fs.mkdirSync(path.dirname(dst), { recursive: true });
-                  fs.copyFileSync(a2, dst);
+                  try {
+                    fs.copyFileSync(a2, dst);
+                  } catch (e) {
+                    try { fs.unlinkSync(dst); } catch { /* недописанный файл */ }
+                    throw e;
+                  }
+                  fs.unlinkSync(a2);
                   added++;
                   bytes += st.size;
                 }
@@ -7742,11 +7744,17 @@ function startPageServer(): void {
             pageCache.clear();
             pageJobs.clear();
             console.log(`[restore] залит бэкап: добавлено ${added} файлов (${(bytes / 1048576).toFixed(1)} МБ), уже были ${skipped}`);
-            res.end(JSON.stringify({ ok: true, added, skipped, mb: Math.round(bytes / 1048576) }));
+            res.end(JSON.stringify({ ok: true, added, skipped, mb: Math.round(bytes / 1048576), freeMb: freeMb() }));
           } catch (e) {
-            console.log("[restore] ошибка:", (e as Error).message);
+            const m = (e as Error).message;
+            const noSpace = /ENOSPC|No space|space left/i.test(m);
+            const fm = freeMb();
+            const msg = noSpace
+              ? `на диске кончилось место. Добавлено файлов: ${added} (${(bytes / 1048576).toFixed(0)} МБ), осталось свободно ${fm ?? "?"} МБ. Увеличь размер тома в Railway (Volume → Settings → Size) и залей тот же файл ещё раз — уже добавленные дни он пропустит`
+              : m;
+            console.log("[restore] ошибка:", m);
             res.statusCode = 500;
-            res.end(JSON.stringify({ ok: false, err: (e as Error).message }));
+            res.end(JSON.stringify({ ok: false, err: msg }));
           } finally {
             try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
           }
