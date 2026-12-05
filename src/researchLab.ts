@@ -136,6 +136,7 @@ interface TradeCfg {
   groupOne?: boolean; // v12: «одна сделка на рынок и сторону» на ВЕСЬ коллектив (как на странице): если на этот рынок/сторону уже купила другая ТС группы — эта считается виртуально (в её цель идёт, денег не тратит)
   quiet?: boolean; // v33: «тихая» бумажная ТС: не шлёт в Telegram «LAB БЫ КУПИЛ/итог» на каждую сделку (смотреть через «лаб сделки <имя|группа>» и «лаб колл»); в журнале хранятся только её бумажные покупки
   paper?: boolean; // v11: бумажный режим — сделки только виртуально («LAB БЫ»), реальных денег нет; включается «лаб бумага <имя> вкл»
+  dip?: { low: number; buy: number; spread: number }; // v40: «вход после дна» как на странице (reFind, режим «дно»): bid упал до low¢ или ниже, потом вернулся до buy¢ — покупаем по ask не выше buy+spread¢. Только бумага.
   entryPx?: number; // v14: «особый вход» как на странице: сигнал по условиям ТС, а покупаем, только когда bid токена дойдёт до (entryPx − спред сигнала); цена входа на странице = entryPx
   exact?: boolean; // v7: число акций = ставка ÷ реальная цена входа (для ТС с широким коридором цены); иначе от sizeRefPrice
 }
@@ -245,6 +246,26 @@ const W3_CFGS: TradeCfg[] = W3_ROWS.map(([idea, combo, lvl], i) => ({
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: false, entryPx: lvl / 100, exact: true, sizeRefPrice: lvl / 100, cap: enCapOf(lvl / 100),
   filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
 }));
+// ══ v40: БУМАЖНЫЙ коллектив «dp» (8 ТС, «вход после дна», как на странице: у каждой ТС свои «дно» и «покупка»). Деньги НЕ тратит никогда (покупает только бумажно), только BTC+ETH, ставка $1.1.
+// Страница (reFind, режим «дно»): после сигнала bid падает до дна (≤ low), потом возвращается (≥ buy) — покупаем по ask, если он не выше buy + 3¢ (и не выше 0.99). Проверка — по замерам ленты, как на странице.
+// Смотреть: «лаб сделки dp 24», «лаб итог»; выключить: «лаб тс выкл dp».
+const DP_ROWS: Array<[string, string, number, number]> = [
+  ["fair1", "edge 6%+ / 120-180с / 0.60-0.70", 50, 85],
+  ["fair2", "edge 6%+ / 120-180с / 0.60-0.70", 50, 85],
+  ["fair2", "edge 6%+ / 120-180с / 0.60-0.70", 40, 85],
+  ["fair1", "edge 6%+ / 120-180с / 0.60-0.70", 40, 85],
+  ["fair2", "edge 2-4% / 180-240с / 0.60-0.70", 60, 90],
+  ["fair1", "edge 4-6% / 120-180с / 0.70-0.80", 60, 90],
+  ["fair1", "edge 2-4% / 180-240с / 0.60-0.70", 60, 90],
+  ["impulse", "0.03% за 30с / 180с", 60, 90],
+];
+const DIP_CFGS: TradeCfg[] = DP_ROWS.map(([idea, combo, low, buy], i) => ({
+  name: `dp${i + 1}`, group: "dp", idea, combo,
+  label: `Бумага dp${i + 1}: ${PAPER_IDEA_NAME[idea] ?? idea}, ${combo}, ВХОД ПОСЛЕ ДНА (дно ≤${low}¢, покупка от ${buy}¢), только BTC+ETH`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: buy / 100, cap: Math.min(0.99, (buy + 3) / 100),
+  dip: { low, buy, spread: 3 },
+  filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
+}));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
@@ -328,12 +349,13 @@ const TRADE_CFGS: TradeCfg[] = [
     filter: (e) => e.coin === "Solana",
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
+  ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
 ];
 /** v6: стратегии по имени, «все» или имени группы (например «kol»). */
 const pickCfgs = (n: string): TradeCfg[] => (n === "все" ? TRADE_CFGS : TRADE_CFGS.filter((c) => c.name === n || (c.group !== undefined && c.group === n)));
-const cfgFor = (idea: string, combo: string): TradeCfg | undefined => TRADE_CFGS.find((c) => c.idea === idea && (c.combo === undefined || c.combo === combo));
+const cfgFor = (idea: string, combo: string): TradeCfg | undefined => TRADE_CFGS.find((c) => c.dip === undefined && c.idea === idea && (c.combo === undefined || c.combo === combo)); // v40: ТС «вход после дна» (dp) в обычные ячейки не попадают — у них своё слежение
 /** v21: ТС с «особым входом» могут делить одну ячейку (одна идея+условия) на разных уровнях цены (например 0.82 и 0.85): сигнал получают все; для остальных ТС поведение прежнее (одна ТС на ячейку). */
 const cfgsFor = (idea: string, combo: string): TradeCfg[] => {
   const f = cfgFor(idea, combo);
@@ -561,7 +583,7 @@ function loadLiveCfg(): void {
     if (!o.__v36) {
       for (const c of TRADE_CFGS) {
         const mine = c.group === "w3";
-        c.on = mine;
+        c.on = mine || c.group === "dp"; // v40: бумажный коллектив dp тоже включён (деньги не тратит)
         if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
       }
       v3Pending = true;
@@ -571,8 +593,9 @@ function loadLiveCfg(): void {
     applyV9();
     for (const c of TRADE_CFGS) {
       const mine = c.group === "w3"; // v36: на чистом диске тоже торгует только w3
-      c.on = mine;
+      c.on = mine || c.group === "dp"; // v40: плюс бумажный коллектив dp
       if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
+      if (c.group === "dp") { c.paper = true; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
     }
   }
   if (v3Pending) saveLiveCfg();
@@ -3698,6 +3721,17 @@ class ResearchLab {
           }
         }
       }
+      // v40: бумажные ТС «вход после дна» (dp1..dp8): сигнал по условиям ТС, дальше слежение в dip2Check (дно → возврат → покупка по ask)
+      for (const dc of DIP_CFGS) {
+        if (dc.idea !== idea || dc.combo !== combo) continue;
+        const dk2 = `${dc.name}|${market.eventSlug}|${side}`;
+        if (this.dipWatch2.has(dk2)) continue;
+        const tj2 = this.tjEnsure(dc, market, side, entryRec);
+        if (dc.filter && !dc.filter(entryRec, null, { tb30: null, clo: null })) { tj2.st = "skip"; tj2.why = "не прошла фильтр ТС (монеты/условия)"; continue; }
+        if (!dc.on) { tj2.st = "skip"; tj2.why = "ТС выключена"; continue; }
+        this.dipWatch2.set(dk2, { cfg: dc, market, side, e: entryRec, armed: false, lowBid: null, lowTs: 0, done: false });
+        tj2.st = "watch"; tj2.why = undefined;
+      }
       // v5.5: «вход после дна» — отдельный наблюдатель на тот же сигнал (спред сигнала ≤2¢, как у fair2s)
       if (idea === DIP_IDEA && combo === DIP_COMBO && DIP.on && entryRec.bid0 != null && entryRec.price - entryRec.bid0 <= 0.02 + 1e-9) {
         const dk = `${market.eventSlug}|${side}`;
@@ -4691,6 +4725,32 @@ class ResearchLab {
   }
   // v5.5 «Вход после дна»: слежение за сигналами ячейки fair2 (рынок|сторона) и бумажные покупки, если реальная торговля выключена
   private dipWatch = new Map<string, { market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; armed: boolean; lowBid: number | null; lowTs: number; done: boolean }>();
+  // v40: слежение за «входом после дна» для ТС dp1..dp8 (ключ «ТС|рынок|сторона»)
+  private dipWatch2 = new Map<string, { cfg: TradeCfg; market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; armed: boolean; lowBid: number | null; lowTs: number; done: boolean }>();
+  private dipBought2 = new Map<string, { price: number; shares: number }>(); // «ТС|рынок|сторона» → бумажная цена и акции
+  /** v40: как reFind на странице (режим «дно»): после сигнала bid ≤ low → потом bid ≥ buy и ask ≤ buy+spread (и ≤ 0.99) → покупаем по ask. Вызывается по замерам ленты (sampled), как страница видит цену. ТОЛЬКО БУМАГА. */
+  private dip2Check(market: CryptoUpDownMarket, side: "Up" | "Down", bid: number | null, ask: number | null, now: number): void {
+    if (this.dipWatch2.size === 0 || bid === null) return;
+    for (const [k, w] of this.dipWatch2) {
+      if (w.done || w.market.eventSlug !== market.eventSlug || w.side !== side) continue;
+      const cfg = w.cfg, dp = cfg.dip as { low: number; buy: number; spread: number };
+      const left = (market.closeTimeMs - now) / 1000;
+      if (left <= 1) { w.done = true; continue; }
+      if (now <= w.e.ts) continue; // замер строго после сигнала
+      if (!w.armed) {
+        if (bid <= dp.low / 100 + 1e-9) { w.armed = true; w.lowBid = bid; w.lowTs = now; }
+        continue; // как на странице: покупка не в тот же замер, где найдено дно
+      }
+      if (bid < dp.buy / 100 - 1e-9 || ask === null) continue;
+      if (ask > (dp.buy + dp.spread) / 100 + 1e-9 || ask > 0.99 + 1e-9) continue; // потолок бота: ждём, пока ask подойдёт
+      if (!cfg.on) { w.done = true; continue; }
+      w.done = true;
+      const e2: LabEntry = { ...w.e, price: ask, bid0: bid, ts: now, sec: Math.round(left) };
+      const extra = `вход после дна: дно ${w.lowBid !== null ? w.lowBid.toFixed(2) : "—"} (через ${Math.round((w.lowTs - w.e.ts) / 1000)}с после сигнала), вернулось до ${bid.toFixed(2)} (бумага)`;
+      this.dipBought2.set(k, { price: ask, shares: sharesOf(cfg, ask) });
+      this.paperBuy(w.e.idea, market, side, e2, null, cfg, extra);
+    }
+  }
   private dipPaper = new Map<string, { slug: string; coin: string; side: "Up" | "Down"; price: number; shares: number }>();
   private dipCheck(market: CryptoUpDownMarket, side: "Up" | "Down", bid: number | null, ask: number | null, now: number): void {
     if (this.dipWatch.size === 0 || bid === null) return;
@@ -4980,6 +5040,21 @@ class ResearchLab {
       }
     }
     for (const k of [...this.enWatch.keys()]) if (k.indexOf(`|${slug}|`) >= 0) this.enWatch.delete(k);
+    // v40: итог бумажных ТС «вход после дна»: победа/проигрыш по рынку, цена и акции — реальные на момент покупки
+    for (const [k, w] of [...this.dipWatch2]) {
+      if (w.market.eventSlug !== slug) continue;
+      this.dipWatch2.delete(k);
+      const bt = this.dipBought2.get(k);
+      this.paperBought.delete(k);
+      if (!bt) continue;
+      this.dipBought2.delete(k);
+      const won = w.side === winner;
+      const pnl = won ? bt.shares * (1 - bt.price) : -bt.shares * bt.price;
+      this.addDayPnl(w.cfg.name, pnl, true);
+      const tjp = this.tj.get(this.tjKey(w.cfg.name, slug, w.side));
+      if (tjp) { tjp.pnl = pnl; tjp.won = won; this.tjDirty = true; }
+      console.log(`${won ? "✅" : "❌"} LAB БЫ: итог [${w.cfg.name}] ${COIN_SHORT[w.market.coin] ?? w.market.coin} ${w.side} по ${bt.price.toFixed(3)}: ${won ? "победа" : "проигрыш"} ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
+    }
     for (const e of p.entries) {
      // v33: у одной ячейки может быть несколько ТС (разные уровни входа / разные коллективы) — рассчитываем КАЖДУЮ, а не только первую
      const first = cfgFor(e.idea, e.combo);
@@ -5063,6 +5138,8 @@ class ResearchLab {
         this.shadowLevel(m, "Down", qd?.bid ?? null, qd?.ask ?? null, now);
         this.enCheck(m, "Up", qu?.bid ?? null, qu?.ask ?? null, now, true);
         this.enCheck(m, "Down", qd?.bid ?? null, qd?.ask ?? null, now, true);
+        this.dip2Check(m, "Up", qu?.bid ?? null, qu?.ask ?? null, now);
+        this.dip2Check(m, "Down", qd?.bid ?? null, qd?.ask ?? null, now);
       }
     }
   }
