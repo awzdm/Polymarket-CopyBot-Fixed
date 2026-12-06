@@ -3840,7 +3840,8 @@ class ResearchLab {
     };
 
     // ── v41/v42: BCRP — сигнал по большой свече Binance (сторона противоположна свече, окно сразу после неё); 5м, 15м, 1ч; все монеты ──
-    for (const nm of bcrpTracker.levels(market.coin, market.windowMinutes, openTimeMs, side)) emit("bcrp", nm);
+    // сигнал только в самом начале окна (первые 90с): после перезапуска бота/позднего старта токен уже уехал (0.98) — такой вход не по правилу
+    if (now - openTimeMs <= 90 * 1000) for (const nm of bcrpTracker.levels(market.coin, market.windowMinutes, openTimeMs, side)) emit("bcrp", nm);
     if (market.windowMinutes !== TARGET_WINDOW_MINUTES) return count; // остальные идеи LAB — только для 5-минуток
 
     // ── 1. «Запас» ──
@@ -4482,7 +4483,8 @@ class ResearchLab {
   dayLimitsText(): string {
     const tot = this.totalDayPnl();
     const head = TOTAL_STOP > 0 ? `Общий стоп дня: −$${TOTAL_STOP}; все ТС вместе сегодня ${tot >= 0 ? "+" : "−"}$${Math.abs(tot).toFixed(2)}${tot <= -TOTAL_STOP + 1e-9 ? " — ВСЯ ТОРГОВЛЯ ОСТАНОВЛЕНА до 00:00 UTC" : ""}\n` : "";
-    return head + TRADE_CFGS.map((c) => {
+    const offN = TRADE_CFGS.filter((c) => !c.on).length; // v43: выключенные не перечисляем — список был длиннее лимита Telegram (4096) и «лаб тс» молчал
+    return head + (offN > 0 ? `(выключено ТС: ${offN}; показаны только включённые)\n` : "") + TRADE_CFGS.filter((c) => c.on).map((c) => {
       const st = this.dayState(c.name);
       return `• ${c.name} ${c.paper ? "📝бумага " : ""}${c.on ? (ended(c) ? "🏁" : notStarted(c) ? "🕒" : "🟢") : "⏸"} ${stakeTxt(c)}${notStarted(c) ? `, старт ${c.fromDay} 00:00 UTC` : ""}${ended(c) ? `, закончила ${c.untilDay} 00:00 UTC (дальше только статистика)` : ""}, ${limitsTxt(c)}; сегодня закрыто ${st.real >= 0 ? "+" : "−"}$${Math.abs(st.real).toFixed(2)}${this.dayBlock(c) ? " — остановлена на день" : ""}`;
     }).join("\n");
