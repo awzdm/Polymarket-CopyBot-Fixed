@@ -81,6 +81,7 @@ const TEMKA_EXTRA_WINDOWS = [15];
 const TIMEFRAMES_TO_DISCOVER = [
   { suffixes: ["up-or-down-5m"], minutes: TARGET_WINDOW_MINUTES },
   { suffixes: ["up-or-down-15m"], minutes: 15 },
+  { suffixes: ["up-or-down-1h", "up-or-down-hourly", "updown-hourly"], minutes: 60 }, // v42: часовые — только для BCRP
 ];
 
 const MARKET_REFRESH_MS = 30 * 1000;
@@ -171,7 +172,7 @@ const enCapOf = (p: number): number => Math.min(0.99, Math.round((p + EN_SLIP / 
 // ══ v33: БУМАЖНЫЕ коллективы (реальных денег нет, торгуют ТОЛЬКО виртуально) — взяты из «Сохранённых коллективов» страницы (выгрузка 2026-12-02, «реально», потолок +7¢, ставка $1.1, «одна сделка на рынок» выкл), ТОЛЬКО BTC+ETH.
 // Каждая строка: [идея, ячейка (как на странице), уровень «особого входа», ¢]. Группы: n18, n19, n26 (№18/№19/№26 из выгрузки) и t7 (коллектив из 7 ТС «ИДЕЯ 1»).
 // Смотреть отдельно: «лаб сделки n19 24» (сделки коллектива за 24 ч), «лаб сделки n19a» (одна ТС), «лаб сделки n19 3д все». Выключить/включить: «лаб тс выкл n19» / «лаб тс вкл n19».
-const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены" };
+const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот" };
 const paperSet = (group: string, title: string, rows: Array<[string, string, number]>): TradeCfg[] =>
   rows.map(([idea, combo, lvl], i) => ({
     name: `${group}${String.fromCharCode(97 + i)}`, group, idea, combo,
@@ -266,6 +267,13 @@ const DIP_CFGS: TradeCfg[] = DP_ROWS.map(([idea, combo, low, buy], i) => ({
   dip: { low, buy, spread: 3 },
   filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
 }));
+// ══ v41/v42: БУМАЖНЫЕ ТС по индикатору BCRP: после большой свечи (тело ≥1.5 ATR на Binance) в СЛЕДУЮЩЕМ окне берём ПРОТИВОПОЛОЖНУЮ сторону, когда цена токена дойдёт до 0.80. Все монеты. Деньги не тратят.
+// bc1 — 5-минутки, bc2 — 15-минутки, bc3 — часовые. Смотреть: «лаб сделки bc 24», «лаб итог»; выключить: «лаб тс выкл bc».
+const BC_CFGS: TradeCfg[] = [["bc1", "5м", "5-минутки"], ["bc2", "15м", "15-минутки"], ["bc3", "1ч", "часовые"]].map(([name, lab, txt]) => ({
+  name, group: "bc", idea: "bcrp", combo: `${lab} · тело ≥1.5 ATR`,
+  label: `Бумага ${name}: BCRP — большая свеча Binance (≥1.5 ATR) → следующее окно в ПРОТИВОПОЛОЖНУЮ сторону, вход по 0.80, ${txt}, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.8, exact: true, sizeRefPrice: 0.8, cap: enCapOf(0.8),
+}));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
@@ -349,6 +357,7 @@ const TRADE_CFGS: TradeCfg[] = [
     filter: (e) => e.coin === "Solana",
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
+  ...BC_CFGS, // v41: бумажная ТС по BCRP
   ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
@@ -580,10 +589,17 @@ function loadLiveCfg(): void {
       v3Pending = true;
     }
     // v36 (разовая миграция): торгует ТОЛЬКО коллектив w3 (w3a, w3b, w3c): ставка $1.1, без дневной цели; все остальные ТС (в т.ч. бумажные) выключены
-    if (!o.__v36) {
+    // v42 (разовая миграция): в боте остаются ТОЛЬКО бумажные ТС BCRP (bc1..bc3); w3, dp и всё остальное выключено.
+    if (!o.__v42) {
+      for (const c of TRADE_CFGS) {
+        c.on = c.group === "bc";
+        if (c.group === "bc") { c.paper = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
+      }
+      v3Pending = true;
+    } else if (!o.__v36) {
       for (const c of TRADE_CFGS) {
         const mine = c.group === "w3";
-        c.on = mine || c.group === "dp"; // v40: бумажный коллектив dp тоже включён (деньги не тратит)
+        c.on = mine || c.group === "dp" || c.group === "bc"; // v40/v41: бумажные dp и bc тоже включены (деньги не тратят)
         if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
       }
       v3Pending = true;
@@ -593,9 +609,9 @@ function loadLiveCfg(): void {
     applyV9();
     for (const c of TRADE_CFGS) {
       const mine = c.group === "w3"; // v36: на чистом диске тоже торгует только w3
-      c.on = mine || c.group === "dp"; // v40: плюс бумажный коллектив dp
+      c.on = c.group === "bc"; // v42: только бумажные bc
       if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
-      if (c.group === "dp") { c.paper = true; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
+      if (c.group === "bc") { c.paper = true; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
     }
   }
   if (v3Pending) saveLiveCfg();
@@ -615,6 +631,7 @@ function saveLiveCfg(): void {
     o.__v11 = true;
     o.__v12 = true;
     o.__v36 = true;
+    o.__v42 = true;
     o.__dip = { ...DIP };
     fs.writeFileSync(LIVE_CFG_FILE, JSON.stringify(o));
     tgbSettingsSoon(); // v15: копия настроек в Telegram (если нет тома)
@@ -730,6 +747,88 @@ class HtfTracker {
   }
 }
 const htfTracker = new HtfTracker();
+// ══ v41/v42: BCRP (индикатор TradingView «Big Candle Reversion Probability»), БЕЗ TradingView: бот сам смотрит свечи Binance (5м, 15м, 1ч; все монеты).
+// «Окрашенная» свеча = большая: тело ≥ 1.5 × ATR(14) (ATR по Уайлдеру, как ta.atr; сравнение с ATR ПРЕДЫДУЩЕЙ свечи, как в индикаторе — atr[1]).
+// Сразу после неё (следующее окно Polymarket того же размера) сигнал на ПРОТИВОПОЛОЖНУЮ сторону: большая вверх → «Down», большая вниз → «Up».
+const BCRP_MULT = 1.5;
+const BCRP_LEVELS: Array<[number, string]> = [[1.5, "тело ≥1.5 ATR"], [2, "тело ≥2 ATR"], [3, "тело ≥3 ATR"]];
+const BCRP_TFS: Array<{ min: number; iv: string; label: string; pollMs: number }> = [
+  { min: 5, iv: "5m", label: "5м", pollMs: 10 * 1000 },
+  { min: 15, iv: "15m", label: "15м", pollMs: 30 * 1000 },
+  { min: 60, iv: "1h", label: "1ч", pollMs: 60 * 1000 },
+];
+class BcrpTracker {
+  /** «монета|минуты|начало СЛЕДУЮЩЕГО окна» → {up: большая свеча была вверх?, ratio: тело/ATR} */
+  private sig = new Map<string, { up: boolean; ratio: number }>();
+  private hostIdx = 0;
+  private lastOk = new Map<string, number>();
+  private busy = new Set<string>();
+  seen = 0;
+  async poll(coin: string, tf: { min: number; iv: string }): Promise<void> {
+    const sym = BINANCE_SYMBOLS[coin];
+    const key = `${coin}|${tf.min}`;
+    if (!sym || this.busy.has(key)) return;
+    this.busy.add(key);
+    try {
+      for (let a = 0; a < BINANCE_HOSTS.length; a++) {
+        const host = BINANCE_HOSTS[(this.hostIdx + a) % BINANCE_HOSTS.length];
+        try {
+          const r = await fetch(`${host}/api/v3/klines?symbol=${sym}&interval=${tf.iv}&limit=200`, { signal: AbortSignal.timeout(8000) });
+          if (!r.ok) continue;
+          const rows = (await r.json()) as any[];
+          if (!Array.isArray(rows) || rows.length < 30) continue;
+          this.hostIdx = (this.hostIdx + a) % BINANCE_HOSTS.length;
+          this.calc(coin, tf.min, rows);
+          this.lastOk.set(key, Date.now());
+          return;
+        } catch { /* пробуем следующий хост */ }
+      }
+    } finally { this.busy.delete(key); }
+  }
+  private calc(coin: string, min: number, rows: any[]): void {
+    const now = Date.now();
+    const step = min * 60 * 1000;
+    // только закрытые свечи (closeTime < now)
+    const k = rows.filter((x) => Number(x[6]) < now).map((x) => ({ t: Number(x[0]), o: +x[1], h: +x[2], l: +x[3], c: +x[4] }));
+    if (k.length < 20) return;
+    let atr = 0;
+    const atrs: number[] = [];
+    for (let i = 0; i < k.length; i++) {
+      const tr = i === 0 ? k[i].h - k[i].l : Math.max(k[i].h - k[i].l, Math.abs(k[i].h - k[i - 1].c), Math.abs(k[i].l - k[i - 1].c));
+      if (i < 14) { atr += tr / 14; atrs.push(i === 13 ? atr : NaN); } // старт: простая средняя первых 14 (как rma в Pine)
+      else { atr = (atr * 13 + tr) / 14; atrs.push(atr); }
+    }
+    for (let i = 15; i < k.length; i++) {
+      const a = atrs[i - 1]; // ATR предыдущей свечи (atr[1])
+      if (!(a > 0)) continue;
+      const body = Math.abs(k[i].c - k[i].o);
+      if (body >= BCRP_MULT * a) {
+        const nextOpen = k[i].t + step;
+        const sk = `${coin}|${min}|${nextOpen}`;
+        if (!this.sig.has(sk)) {
+          this.sig.set(sk, { up: k[i].c >= k[i].o, ratio: body / a });
+          if (nextOpen > now - step) { this.seen++; console.log(`[bcrp] ${COIN_SHORT[coin] ?? coin} ${min}м: большая свеча ${new Date(k[i].t).toISOString().slice(11, 16)} UTC ${k[i].c >= k[i].o ? "ВВЕРХ" : "ВНИЗ"}, тело = ${(body / a).toFixed(2)} ATR → ждём ${k[i].c >= k[i].o ? "Down" : "Up"} в окне ${new Date(nextOpen).toISOString().slice(11, 16)} UTC`); }
+        }
+      }
+    }
+    for (const sk of this.sig.keys()) if (Number(sk.split("|")[2]) < now - 6 * 3600 * 1000) this.sig.delete(sk);
+  }
+  /** Названия уровней («5м · тело ≥1.5 ATR» …), выполненные для этого рынка и стороны (сторона противоположна большой свече) */
+  levels(coin: string, min: number, openTimeMs: number, side: "Up" | "Down"): string[] {
+    const s = this.sig.get(`${coin}|${min}|${openTimeMs}`);
+    if (!s || (s.up ? "Down" : "Up") !== side) return [];
+    const lab = BCRP_TFS.find((t) => t.min === min)?.label ?? `${min}м`;
+    return BCRP_LEVELS.filter(([m]) => s.ratio >= m - 1e-9).map(([, n]) => `${lab} · ${n}`);
+  }
+  start(): void {
+    for (const tf of BCRP_TFS) {
+      const run = (): void => { for (const coin of Object.keys(BINANCE_SYMBOLS)) void this.poll(coin, tf); };
+      run();
+      setInterval(run, tf.pollMs);
+    }
+  }
+}
+const bcrpTracker = new BcrpTracker();
 const COIN_SHORT: Record<string, string> = {
   Bitcoin: "BTC",
   Ethereum: "ETH",
@@ -2498,7 +2597,7 @@ class ResearchLab {
     const markets = allMarkets.filter(
       (m) =>
         isIncludedCoin(m.coin) &&
-        (m.windowMinutes === TARGET_WINDOW_MINUTES || TEMKA_EXTRA_WINDOWS.includes(m.windowMinutes)) &&
+        (m.windowMinutes === TARGET_WINDOW_MINUTES || TEMKA_EXTRA_WINDOWS.includes(m.windowMinutes) || m.windowMinutes === 60) &&
         m.closeTimeMs - now <= observeWindowMs(m.windowMinutes),
     );
 
@@ -2551,7 +2650,7 @@ class ResearchLab {
     if (this.liveEnabled && this.clob) void Promise.resolve((this.clob as any).warmMeta?.(tokenIds)).catch(() => {}); // метаданные рынков заранее — быстрый путь ордера
 
     console.log(
-      `[refresh] наблюдаем рынков: ${markets.length} (5м ${markets.filter((m) => m.windowMinutes === TARGET_WINDOW_MINUTES).length}, 15м ${markets.filter((m) => m.windowMinutes === 15).length}; ${tokenIds.length} токенов), ждём резолва: ${this.pending.size}`,
+      `[refresh] наблюдаем рынков: ${markets.length} (5м ${markets.filter((m) => m.windowMinutes === TARGET_WINDOW_MINUTES).length}, 15м ${markets.filter((m) => m.windowMinutes === 15).length}, 1ч ${markets.filter((m) => m.windowMinutes === 60).length}; ${tokenIds.length} токенов), ждём резолва: ${this.pending.size}`,
     );
 
     const sameAsLastTime =
@@ -2650,10 +2749,11 @@ class ResearchLab {
     this.temkaTick(market, side, p, q, now);
 
     // остальные идеи LAB подобраны под 5-минутки: 15-минутные рынки им не показываем
-    if (market.windowMinutes !== TARGET_WINDOW_MINUTES) return;
+    // v42: 15м и 1ч дальше идут только в evaluate (там для них работает одна идея — BCRP)
+    if (market.windowMinutes !== TARGET_WINDOW_MINUTES && market.windowMinutes !== 15 && market.windowMinutes !== 60) return;
 
     // «Пара BTC+ETH» — своя проверка (два рынка сразу), со своим кулдауном
-    if (PAIR_COINS.includes(market.coin)) this.tryPair(market, side);
+    if (market.windowMinutes === TARGET_WINDOW_MINUTES && PAIR_COINS.includes(market.coin)) this.tryPair(market, side);
 
     // Быстрый предварительный отбор по данным из памяти. Если кандидата нет — выходим.
     // Если кандидат есть — НЕ записываем сразу, а проверяем живым стаканом.
@@ -3738,6 +3838,10 @@ class ResearchLab {
         if (!this.dipWatch.has(dk)) this.dipWatch.set(dk, { market, side, e: entryRec, armed: false, lowBid: null, lowTs: 0, done: false });
       }
     };
+
+    // ── v41/v42: BCRP — сигнал по большой свече Binance (сторона противоположна свече, окно сразу после неё); 5м, 15м, 1ч; все монеты ──
+    for (const nm of bcrpTracker.levels(market.coin, market.windowMinutes, openTimeMs, side)) emit("bcrp", nm);
+    if (market.windowMinutes !== TARGET_WINDOW_MINUTES) return count; // остальные идеи LAB — только для 5-минуток
 
     // ── 1. «Запас» ──
     if (price >= MARGIN_PRICE_LOW && price <= MARGIN_PRICE_HIGH && ask <= MARGIN_PRICE_HIGH && dirMove > 0) {
@@ -6789,6 +6893,7 @@ class ResearchLab {
     setInterval(() => this.tjSave(), 30 * 1000);
     this.postWatch.start();
     htfTracker.load();
+    bcrpTracker.start(); // v41/v42: свечи Binance для BCRP (все монеты, 5м/15м/1ч)
     htfTracker.sample();
     setInterval(() => htfTracker.sample(), HTF_STEP_MS);
     setInterval(() => htfTracker.save(), 5 * 60 * 1000);
