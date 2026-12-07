@@ -172,7 +172,7 @@ const enCapOf = (p: number): number => Math.min(0.99, Math.round((p + EN_SLIP / 
 // ══ v33: БУМАЖНЫЕ коллективы (реальных денег нет, торгуют ТОЛЬКО виртуально) — взяты из «Сохранённых коллективов» страницы (выгрузка 2026-12-02, «реально», потолок +7¢, ставка $1.1, «одна сделка на рынок» выкл), ТОЛЬКО BTC+ETH.
 // Каждая строка: [идея, ячейка (как на странице), уровень «особого входа», ¢]. Группы: n18, n19, n26 (№18/№19/№26 из выгрузки) и t7 (коллектив из 7 ТС «ИДЕЯ 1»).
 // Смотреть отдельно: «лаб сделки n19 24» (сделки коллектива за 24 ч), «лаб сделки n19a» (одна ТС), «лаб сделки n19 3д все». Выключить/включить: «лаб тс выкл n19» / «лаб тс вкл n19».
-const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот" };
+const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот", pinbar: "Пин-бар", sweep: "Ложный пробой", engulf: "Поглощение", bcw: "BCRP + тень", mirror: "Зеркало тени" };
 const paperSet = (group: string, title: string, rows: Array<[string, string, number]>): TradeCfg[] =>
   rows.map(([idea, combo, lvl], i) => ({
     name: `${group}${String.fromCharCode(97 + i)}`, group, idea, combo,
@@ -269,6 +269,8 @@ const DIP_CFGS: TradeCfg[] = DP_ROWS.map(([idea, combo, low, buy], i) => ({
 }));
 // ══ v41/v42: БУМАЖНЫЕ ТС по индикатору BCRP: после большой свечи (тело ≥1.5 ATR на Binance) в СЛЕДУЮЩЕМ окне берём ПРОТИВОПОЛОЖНУЮ сторону, когда цена токена дойдёт до 0.80. Все монеты. Деньги не тратят.
 // bc1-3 (вход 0.80), bc4-6 (0.60), bc7-9 (0.50): 5м / 15м / 1ч. Смотреть: «лаб сделки bc 24», «лаб итог»; выключить: «лаб тс выкл bc».
+const MIRROR_XS = [0.1, 0.2, 0.3, 0.5]; // v43: размер «тени» в % от цены открытия окна
+const mirrorCombo = (windowMin: number, X: number): string => `${windowMin === 5 ? "5м" : "15м"} · ±${X}%`;
 const BC_TFS: Array<[string, string]> = [["5м", "5-минутки"], ["15м", "15-минутки"], ["1ч", "часовые"]];
 // v43: те же сигналы, но «если бы покупали дешевле»: вход по 0.60 (bc4-6) и по 0.50 (bc7-9). Бумага. Сравнение с bc1-3 (вход 0.80).
 const BC_LEVELS_PX: Array<[number, number]> = [[0.8, 1], [0.6, 4], [0.5, 7]]; // [цена входа, номер первой ТС]
@@ -276,6 +278,19 @@ const BC_CFGS: TradeCfg[] = BC_LEVELS_PX.flatMap(([px, n0]) => BC_TFS.map(([lab,
   name: `bc${n0 + i}`, group: "bc", idea: "bcrp", combo: `${lab} · тело ≥1.5 ATR`,
   label: `Бумага bc${n0 + i}: BCRP — большая свеча Binance (≥1.5 ATR) → следующее окно в ПРОТИВОПОЛОЖНУЮ сторону, вход по ${px.toFixed(2)}, ${txt}, все монеты`,
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
+})));
+// ══ v43: бумажные свечные ТС (все «тихие» — смотреть через «лаб сделки <группа> 24»): pb (пин-бар), fb (ложный пробой 6 св.), en (поглощение ≥0.5 ATR), bw (BCRP+тень ≥25%): по 3 ТС (5м/15м/1ч), вход по 0.80;
+// mr1..mr8 — «зеркало тени» (5м: mr1-4, 15м: mr5-8; X = 0.1/0.2/0.3/0.5%): вход сразу по ask в момент, когда цена прошла вверх X% → к открытию → вниз −X% (потолок 0.95).
+const PAT_BASES: Array<[string, string, string]> = [["pb", "pinbar", "тень ≥60% диапазона"], ["fb", "sweep", "ложный пробой 6 св."], ["en", "engulf", "поглощение (тело ≥0.5 ATR)"], ["bw", "bcw", "тень ≥25% тела (BCRP)"]];
+const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([lab], i): TradeCfg => ({
+  name: `${g}${i + 1}`, group: g, idea, combo: `${lab} · ${cmb}`,
+  label: `Бумага ${g}${i + 1}: ${PAPER_IDEA_NAME[idea] ?? idea} (${cmb}), ${lab}, вход по 0.80, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, entryPx: 0.8, exact: true, sizeRefPrice: 0.8, cap: enCapOf(0.8),
+})));
+const MR_CFGS: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS.map((X, xi): TradeCfg => ({
+  name: `mr${wi * MIRROR_XS.length + xi + 1}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
+  label: `Бумага mr${wi * MIRROR_XS.length + xi + 1}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.95,
 })));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
@@ -361,6 +376,7 @@ const TRADE_CFGS: TradeCfg[] = [
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
   ...BC_CFGS, // v41: бумажная ТС по BCRP
+  ...PAT_CFGS, ...MR_CFGS, // v43: свечные модели и «зеркало тени»
   ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
@@ -510,6 +526,7 @@ async function fetchBids(tokenId: string): Promise<Array<[number, number]> | nul
 
 // v8 (разовая миграция): торгует только «Набор 2» (группа k2, 18 ТС): ставка $1.1, цель дня +$0.25 у каждой, старт 2026-11-17 00:00 UTC. Все остальные ТС выключены.
 // v9 (разовая миграция): в боте остался ТОЛЬКО «Набор 1007» (группа k8, s01…s08): ставка $1.1, цель дня +$0.5 у каждой, все включены.
+const PAPER_GROUPS = new Set(["bc", "pb", "fb", "en", "bw", "mr"]); // v43
 function applyV9(): void {
   for (const c of TRADE_CFGS) { c.on = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 1; c.paper = false; }
 }
@@ -595,8 +612,8 @@ function loadLiveCfg(): void {
     // v42 (разовая миграция): в боте остаются ТОЛЬКО бумажные ТС BCRP (bc1..bc3); w3, dp и всё остальное выключено.
     if (!o.__v42) {
       for (const c of TRADE_CFGS) {
-        c.on = c.group === "bc";
-        if (c.group === "bc") { c.paper = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
+        c.on = PAPER_GROUPS.has(c.group ?? "");
+        if (PAPER_GROUPS.has(c.group ?? "")) { c.paper = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
       }
       v3Pending = true;
     } else if (!o.__v36) {
@@ -612,9 +629,9 @@ function loadLiveCfg(): void {
     applyV9();
     for (const c of TRADE_CFGS) {
       const mine = c.group === "w3"; // v36: на чистом диске тоже торгует только w3
-      c.on = c.group === "bc"; // v42: только бумажные bc
+      c.on = PAPER_GROUPS.has(c.group ?? ""); // v42/v43: только бумажные ТС (bc, pb, fb, en, bw, mr)
       if (mine) { c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 0; c.paper = false; }
-      if (c.group === "bc") { c.paper = true; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
+      if (PAPER_GROUPS.has(c.group ?? "")) { c.paper = true; c.goalP = 0; c.goalL = 0; c.goalW = 0; }
     }
   }
   if (v3Pending) saveLiveCfg();
@@ -763,6 +780,8 @@ const BCRP_TFS: Array<{ min: number; iv: string; label: string; pollMs: number }
 class BcrpTracker {
   /** «монета|минуты|начало СЛЕДУЮЩЕГО окна» → {up: большая свеча была вверх?, ratio: тело/ATR} */
   private sig = new Map<string, { up: boolean; ratio: number }>();
+  /** v43: свечные модели: «монета|минуты|начало следующего окна» → список {сторона, идея, комбинация} */
+  private cs = new Map<string, Array<{ side: "Up" | "Down"; idea: string; combo: string }>>();
   private hostIdx = 0;
   private lastOk = new Map<string, number>();
   private busy = new Set<string>();
@@ -805,6 +824,52 @@ class BcrpTracker {
       const a = atrs[i - 1]; // ATR предыдущей свечи (atr[1])
       if (!(a > 0)) continue;
       const body = Math.abs(k[i].c - k[i].o);
+      {
+        // ── v43: свечные модели (на закрытой свече i, сигнал в следующем окне) ──
+        const csKey = `${coin}|${min}|${k[i].t + step}`;
+        if (!this.cs.has(csKey)) {
+          const lab = BCRP_TFS.find((t) => t.min === min)?.label ?? `${min}м`;
+          const L: Array<{ side: "Up" | "Down"; idea: string; combo: string }> = [];
+          const c = k[i];
+          const range = c.h - c.l;
+          const upW = c.h - Math.max(c.o, c.c);
+          const loW = Math.min(c.o, c.c) - c.l;
+          // 2) пин-бар: маленькое тело, длинная тень (≥60/70/80% диапазона, ≥2 тел), диапазон ≥ 1 ATR → против тени
+          if (range >= a && body <= 0.35 * range) {
+            for (const fr of [0.6, 0.7, 0.8]) {
+              if (upW >= fr * range && upW >= 2 * body) L.push({ side: "Down", idea: "pinbar", combo: `${lab} · тень ≥${Math.round(fr * 100)}% диапазона` });
+              if (loW >= fr * range && loW >= 2 * body) L.push({ side: "Up", idea: "pinbar", combo: `${lab} · тень ≥${Math.round(fr * 100)}% диапазона` });
+            }
+          }
+          // 3) ложный пробой: максимум/минимум последних n свечей пробит, но закрытие вернулось обратно → против пробоя
+          if (range >= 0.7 * a) {
+            for (const n of [6, 12]) {
+              if (i < n) continue;
+              let ph = -Infinity, pl = Infinity;
+              for (let j = i - n; j < i; j++) { ph = Math.max(ph, k[j].h); pl = Math.min(pl, k[j].l); }
+              if (c.h > ph && c.c < ph) L.push({ side: "Down", idea: "sweep", combo: `${lab} · ложный пробой ${n} св.` });
+              if (c.l < pl && c.c > pl) L.push({ side: "Up", idea: "sweep", combo: `${lab} · ложный пробой ${n} св.` });
+            }
+          }
+          // 4) поглощение: тело перекрывает тело предыдущей свечи обратного цвета → В СТОРОНУ новой свечи
+          if (i >= 1) {
+            const pv = k[i - 1];
+            const pb = Math.abs(pv.c - pv.o);
+            for (const [mult, nm] of [[0.5, "0.5"], [1, "1"]] as Array<[number, string]>) {
+              if (body < mult * a || body < pb) continue;
+              if (c.c > c.o && pv.c < pv.o && c.c >= pv.o && c.o <= pv.c) L.push({ side: "Up", idea: "engulf", combo: `${lab} · поглощение (тело ≥${nm} ATR)` });
+              if (c.c < c.o && pv.c > pv.o && c.c <= pv.o && c.o >= pv.c) L.push({ side: "Down", idea: "engulf", combo: `${lab} · поглощение (тело ≥${nm} ATR)` });
+            }
+          }
+          // 5) BCRP + тень: большая свеча (тело ≥1.5 ATR) с тенью ПРОТИВ тела (≥25/50% тела) → против тела
+          if (body >= BCRP_MULT * a) {
+            const up = c.c >= c.o;
+            const w = up ? upW : loW;
+            for (const fr of [0.25, 0.5]) if (w >= fr * body) L.push({ side: up ? "Down" : "Up", idea: "bcw", combo: `${lab} · тень ≥${Math.round(fr * 100)}% тела (BCRP)` });
+          }
+          if (L.length > 0) this.cs.set(csKey, L);
+        }
+      }
       if (body >= BCRP_MULT * a) {
         const nextOpen = k[i].t + step;
         const sk = `${coin}|${min}|${nextOpen}`;
@@ -815,6 +880,7 @@ class BcrpTracker {
       }
     }
     for (const sk of this.sig.keys()) if (Number(sk.split("|")[2]) < now - 6 * 3600 * 1000) this.sig.delete(sk);
+    for (const sk of this.cs.keys()) if (Number(sk.split("|")[2]) < now - 6 * 3600 * 1000) this.cs.delete(sk);
   }
   /** Названия уровней («5м · тело ≥1.5 ATR» …), выполненные для этого рынка и стороны (сторона противоположна большой свече) */
   levels(coin: string, min: number, openTimeMs: number, side: "Up" | "Down"): string[] {
@@ -822,6 +888,10 @@ class BcrpTracker {
     if (!s || (s.up ? "Down" : "Up") !== side) return [];
     const lab = BCRP_TFS.find((t) => t.min === min)?.label ?? `${min}м`;
     return BCRP_LEVELS.filter(([m]) => s.ratio >= m - 1e-9).map(([, n]) => `${lab} · ${n}`);
+  }
+  /** v43: свечные модели для этого рынка и стороны: список [идея, комбинация] */
+  patterns(coin: string, min: number, openTimeMs: number, side: "Up" | "Down"): Array<[string, string]> {
+    return (this.cs.get(`${coin}|${min}|${openTimeMs}`) ?? []).filter((x) => x.side === side).map((x) => [x.idea, x.combo]);
   }
   start(): void {
     for (const tf of BCRP_TFS) {
@@ -3844,7 +3914,11 @@ class ResearchLab {
 
     // ── v41/v42: BCRP — сигнал по большой свече Binance (сторона противоположна свече, окно сразу после неё); 5м, 15м, 1ч; все монеты ──
     // сигнал только в самом начале окна (первые 90с): после перезапуска бота/позднего старта токен уже уехал (0.98) — такой вход не по правилу
-    if (now - openTimeMs <= 90 * 1000) for (const nm of bcrpTracker.levels(market.coin, market.windowMinutes, openTimeMs, side)) emit("bcrp", nm);
+    if (now - openTimeMs <= 90 * 1000) {
+      for (const nm of bcrpTracker.levels(market.coin, market.windowMinutes, openTimeMs, side)) emit("bcrp", nm);
+      for (const [pi, pc] of bcrpTracker.patterns(market.coin, market.windowMinutes, openTimeMs, side)) emit(pi, pc); // v43: пин-бар, ложный пробой, поглощение, BCRP+тень
+    }
+    for (const mc of this.mirrorFire.get(`${market.eventSlug}|${side}`) ?? []) emit("mirror", mc); // v43: «зеркало тени» (внутри окна, без ограничения 90с)
     if (market.windowMinutes !== TARGET_WINDOW_MINUTES) return count; // остальные идеи LAB — только для 5-минуток
 
     // ── 1. «Запас» ──
@@ -4893,6 +4967,49 @@ class ResearchLab {
   // v14 «Особый вход» (как «Особые новые условия» на странице, applyEntry): сигнал по ТС, покупка — когда цена дойдёт до entryPx.
   // Страница: P = цена входа; если P выше цены сигнала px0 — нужен подъём bid до P − spr (spr = спред сигнала, если нет данных — 0.01); если P ниже — падение bid до P − spr; если почти равна — вход сразу.
   // Вход на странице считается ровно по P; бот платит живой ask (не выше cfg.cap) — разницу видно в сообщении «LAB БЫ КУПИЛ».
+  // ══ v43: «Зеркало тени» (внутри одного окна): цена выросла на X% от открытия → вернулась к открытию → упала на −X% = вход Down (и зеркально Up).
+  private mirrorSt = new Map<string, number>(); // «рынок|X|направление» → стадия 0..3
+  private mirrorFire = new Map<string, string[]>(); // «рынок|сторона» → комбинации, которые сработали
+  private mirrorTick(): void {
+    const now = Date.now();
+    for (const m of this.activeMarkets.values()) {
+      if (m.windowMinutes !== 5 && m.windowMinutes !== 15) continue;
+      const openMs = m.closeTimeMs - m.windowMinutes * 60 * 1000;
+      if (now < openMs || now >= m.closeTimeMs) continue;
+      const feed = PRICE_FEEDS[m.coin];
+      if (!feed) continue;
+      const open = this.openPrices.get(m.eventSlug) ?? feed.getPriceAt(openMs);
+      const cur = feed.getLatestPrice();
+      if (open === null || open === undefined || cur === null || !(open > 0)) continue;
+      const pct = ((cur - open) / open) * 100;
+      for (const X of MIRROR_XS) {
+        for (const dir of ["D", "U"] as const) {
+          const k = `${m.eventSlug}|${X}|${dir}`;
+          let st = this.mirrorSt.get(k) ?? 0;
+          if (st >= 3) continue;
+          const v = dir === "D" ? pct : -pct; // D: сначала вверх (v растёт), потом к нулю, потом вниз
+          if (st === 0 && v >= X) st = 1;
+          if (st === 1 && v <= 0) st = 2;
+          if (st === 2 && v > 0) st = 1;
+          if (st === 2 && v <= -X) {
+            st = 3;
+            const side = dir === "D" ? "Down" : "Up";
+            const fk = `${m.eventSlug}|${side}`;
+            const arr = this.mirrorFire.get(fk) ?? [];
+            arr.push(mirrorCombo(m.windowMinutes, X));
+            this.mirrorFire.set(fk, arr);
+            console.log(`[mirror] ${COIN_SHORT[m.coin] ?? m.coin} ${m.windowMinutes}м: тень ±${X}% отработана → ${side}`);
+          }
+          this.mirrorSt.set(k, st);
+        }
+      }
+    }
+    if (this.mirrorSt.size > 600) { // чистим закрытые рынки
+      const act = new Set([...this.activeMarkets.keys()]);
+      for (const k of [...this.mirrorSt.keys()]) if (!act.has(k.split("|")[0])) this.mirrorSt.delete(k);
+      for (const k of [...this.mirrorFire.keys()]) if (!act.has(k.split("|")[0])) this.mirrorFire.delete(k);
+    }
+  }
   private enWatch = new Map<string, { cfg: TradeCfg; market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; done: boolean; n1?: number; s1?: boolean; s2?: boolean; tk?: boolean }>();
   private enBought = new Map<string, { price: number; shares: number }>(); // «ТС|рынок|сторона» → реальная (бумажная) цена и число акций
   private enCheck(market: CryptoUpDownMarket, side: "Up" | "Down", bid: number | null, ask: number | null, now: number, sampled = false): void {
@@ -6907,6 +7024,7 @@ class ResearchLab {
     setInterval(() => this.checkResolutions(), 30 * 1000);
     setInterval(() => this.sampleArb(), ARB_SAMPLE_MS);
     setInterval(() => this.sampleTape(), TAPE_MS);
+    setInterval(() => { try { this.mirrorTick(); } catch (err) { console.log("[mirror] ошибка:", (err as Error).message); } }, 1000); // v43
     setInterval(() => this.shadowCheck(), 1000); // v17: теневая проверка входа раз в секунду (только журнал)
     void compressOldDays(LAB_DATA_DIR);
     void compressOldDays(LAB_TAPE_DIR);
