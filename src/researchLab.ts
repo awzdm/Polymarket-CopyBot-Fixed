@@ -896,11 +896,35 @@ class BcrpTracker {
     const lab = BCRP_TFS.find((t) => t.min === min)?.label ?? `${min}м`;
     return BCRP_LEVELS.filter(([m]) => s.ratio >= m - 1e-9).map(([, n]) => `${lab} · ${n}`);
   }
+  /** v46: текущая (ещё не закрытая) свеча Binance: открытие, настоящий максимум и минимум — как на графике */
+  private live = new Map<string, { t: number; o: number; h: number; l: number; at: number }>();
+  liveKline(coin: string, min: number, openMs: number): { o: number; h: number; l: number } | null {
+    const x = this.live.get(`${coin}|${min}`);
+    if (!x || x.t !== openMs || Date.now() - x.at > 15000) return null;
+    return x;
+  }
+  private async pollLive(coin: string, tf: { min: number; iv: string }): Promise<void> {
+    const sym = BINANCE_SYMBOLS[coin];
+    if (!sym) return;
+    for (let a = 0; a < BINANCE_HOSTS.length; a++) {
+      const host = BINANCE_HOSTS[(this.hostIdx + a) % BINANCE_HOSTS.length];
+      try {
+        const r = await fetch(`${host}/api/v3/klines?symbol=${sym}&interval=${tf.iv}&limit=1`, { signal: AbortSignal.timeout(5000) });
+        if (!r.ok) continue;
+        const rows = (await r.json()) as any[];
+        const x = rows?.[0];
+        if (!x) continue;
+        this.live.set(`${coin}|${tf.min}`, { t: Number(x[0]), o: +x[1], h: +x[2], l: +x[3], at: Date.now() });
+        return;
+      } catch { /* следующий хост */ }
+    }
+  }
   /** v43: свечные модели для этого рынка и стороны: список [идея, комбинация] */
   patterns(coin: string, min: number, openTimeMs: number, side: "Up" | "Down"): Array<[string, string]> {
     return (this.cs.get(`${coin}|${min}|${openTimeMs}`) ?? []).filter((x) => x.side === side).map((x) => [x.idea, x.combo]);
   }
   start(): void {
+    setInterval(() => { for (const coin of Object.keys(BINANCE_SYMBOLS)) for (const tf of BCRP_TFS) if (tf.min !== 60) void this.pollLive(coin, tf); }, 3000); // v46: живая свеча для «зеркала тени»
     for (const tf of BCRP_TFS) {
       const run = (): void => { for (const coin of Object.keys(BINANCE_SYMBOLS)) void this.poll(coin, tf); };
       run();
@@ -4981,6 +5005,7 @@ class ResearchLab {
   // ══ v43: «Зеркало тени» (внутри одного окна): цена выросла на X% от открытия → вернулась к открытию → упала на −X% = вход Down (и зеркально Up).
   private mirrorSt = new Map<string, number>(); // «рынок|X|направление» → стадия 0..3
   private mirrorFire = new Map<string, string[]>(); // «рынок|сторона» → комбинации, которые сработали
+  private mirrorHL = new Map<string, { hi: number; lo: number }>();
   private mirrorTick(): void {
     const now = Date.now();
     for (const m of this.activeMarkets.values()) {
@@ -4989,29 +5014,32 @@ class ResearchLab {
       if (now < openMs || now >= m.closeTimeMs) continue;
       const feed = PRICE_FEEDS[m.coin];
       if (!feed) continue;
-      const open = this.openPrices.get(m.eventSlug) ?? feed.getPriceAt(openMs);
+      // v46: открытие, максимум и минимум берём у ЖИВОЙ свечи Binance (как на графике), а не по своим замерам раз в секунду (они пропускали верх тени)
+      const kl = bcrpTracker.liveKline(m.coin, m.windowMinutes, openMs);
+      const open = kl?.o ?? this.openPrices.get(m.eventSlug) ?? feed.getPriceAt(openMs);
       const cur = feed.getLatestPrice();
       if (open === null || open === undefined || cur === null || !(open > 0)) continue;
+      const hl = this.mirrorHL.get(m.eventSlug) ?? { hi: cur, lo: cur };
+      hl.hi = Math.max(hl.hi, cur, kl?.h ?? cur);
+      hl.lo = Math.min(hl.lo, cur, kl?.l ?? cur);
+      this.mirrorHL.set(m.eventSlug, hl);
       const pct = ((cur - open) / open) * 100;
+      const hi = ((hl.hi - open) / open) * 100;
+      const lo = ((hl.lo - open) / open) * 100;
       for (const X of MIRROR_XS_ALL) {
         for (const dir of ["D", "U"] as const) {
           const k = `${m.eventSlug}|${X}|${dir}`;
-          let st = this.mirrorSt.get(k) ?? 0;
-          if (st >= 3) continue;
-          const v = dir === "D" ? pct : -pct; // D: сначала вверх (v растёт), потом к нулю, потом вниз
-          if (st === 0 && v >= X) st = 1;
-          if (st === 1 && v <= 0) st = 2;
-          if (st === 2 && v > 0) st = 1;
-          if (st === 2 && v <= -X) {
-            st = 3;
-            const side = dir === "D" ? "Down" : "Up";
-            const fk = `${m.eventSlug}|${side}`;
-            const arr = this.mirrorFire.get(fk) ?? [];
-            arr.push(mirrorCombo(m.windowMinutes, X));
-            this.mirrorFire.set(fk, arr);
-            console.log(`[mirror] ${COIN_SHORT[m.coin] ?? m.coin} ${m.windowMinutes}м: тень ±${X}% отработана → ${side}`);
-          }
-          this.mirrorSt.set(k, st);
+          if ((this.mirrorSt.get(k) ?? 0) >= 3) continue;
+          // D: тень вверх была ≥ X%, и цена сейчас ниже открытия на X% (прошла через ноль) → Down. U — зеркально.
+          const ok = dir === "D" ? hi >= X - 1e-9 && pct <= -X + 1e-9 : -lo >= X - 1e-9 && pct >= X - 1e-9;
+          if (!ok) continue;
+          this.mirrorSt.set(k, 3);
+          const side = dir === "D" ? "Down" : "Up";
+          const fk = `${m.eventSlug}|${side}`;
+          const arr = this.mirrorFire.get(fk) ?? [];
+          arr.push(mirrorCombo(m.windowMinutes, X));
+          this.mirrorFire.set(fk, arr);
+          console.log(`[mirror] ${COIN_SHORT[m.coin] ?? m.coin} ${m.windowMinutes}м: тень ±${X}% отработана → ${side} (макс ${hi.toFixed(3)}%, мин ${lo.toFixed(3)}%, сейчас ${pct.toFixed(3)}%)`);
         }
       }
     }
@@ -5019,6 +5047,7 @@ class ResearchLab {
       const act = new Set([...this.activeMarkets.keys()]);
       for (const k of [...this.mirrorSt.keys()]) if (!act.has(k.split("|")[0])) this.mirrorSt.delete(k);
       for (const k of [...this.mirrorFire.keys()]) if (!act.has(k.split("|")[0])) this.mirrorFire.delete(k);
+      for (const k of [...this.mirrorHL.keys()]) if (!act.has(k)) this.mirrorHL.delete(k);
     }
   }
   private enWatch = new Map<string, { cfg: TradeCfg; market: CryptoUpDownMarket; side: "Up" | "Down"; e: LabEntry; done: boolean; n1?: number; s1?: boolean; s2?: boolean; tk?: boolean }>();
