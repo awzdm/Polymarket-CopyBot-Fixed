@@ -269,7 +269,9 @@ const DIP_CFGS: TradeCfg[] = DP_ROWS.map(([idea, combo, low, buy], i) => ({
 }));
 // ══ v41/v42: БУМАЖНЫЕ ТС по индикатору BCRP: после большой свечи (тело ≥1.5 ATR на Binance) в СЛЕДУЮЩЕМ окне берём ПРОТИВОПОЛОЖНУЮ сторону, когда цена токена дойдёт до 0.80. Все монеты. Деньги не тратят.
 // bc1-3 (вход 0.80), bc4-6 (0.60), bc7-9 (0.50): 5м / 15м / 1ч. Смотреть: «лаб сделки bc 24», «лаб итог»; выключить: «лаб тс выкл bc».
-const MIRROR_XS = [0.1, 0.2, 0.3, 0.5]; // v43: размер «тени» в % от цены открытия окна
+const MIRROR_XS = [0.1, 0.2, 0.3, 0.5]; // v43: размер «тени» в % от цены открытия окна (mr1-mr8)
+const MIRROR_XS_EXTRA = [0.05, 0.07]; // v44: мелкие тени (mr9-mr12: 5м mr9-10, 15м mr11-12)
+const MIRROR_XS_ALL = [...MIRROR_XS, ...MIRROR_XS_EXTRA];
 const mirrorCombo = (windowMin: number, X: number): string => `${windowMin === 5 ? "5м" : "15м"} · ±${X}%`;
 const BC_TFS: Array<[string, string]> = [["5м", "5-минутки"], ["15м", "15-минутки"], ["1ч", "часовые"]];
 // v43: те же сигналы, но «если бы покупали дешевле»: вход по 0.60 (bc4-6) и по 0.50 (bc7-9). Бумага. Сравнение с bc1-3 (вход 0.80).
@@ -280,7 +282,7 @@ const BC_CFGS: TradeCfg[] = BC_LEVELS_PX.flatMap(([px, n0]) => BC_TFS.map(([lab,
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
 })));
 // ══ v43: бумажные свечные ТС (все «тихие» — смотреть через «лаб сделки <группа> 24»): pb (пин-бар), fb (ложный пробой 6 св.), en (поглощение ≥0.5 ATR), bw (BCRP+тень ≥25%): по 3 ТС (5м/15м/1ч), вход по 0.80;
-// mr1..mr8 — «зеркало тени» (5м: mr1-4, 15м: mr5-8; X = 0.1/0.2/0.3/0.5%): вход сразу по ask в момент, когда цена прошла вверх X% → к открытию → вниз −X% (потолок 0.95).
+// mr1..mr8 — «зеркало тени» (5м: mr1-4, 15м: mr5-8; X = 0.1/0.2/0.3/0.5%): вход сразу по ask в момент, когда цена прошла вверх X% → к открытию → вниз −X% (потолок 0.85, v45).
 const PAT_BASES: Array<[string, string, string]> = [["pb", "pinbar", "тень ≥60% диапазона"], ["fb", "sweep", "ложный пробой 6 св."], ["en", "engulf", "поглощение (тело ≥0.5 ATR)"], ["bw", "bcw", "тень ≥25% тела (BCRP)"]];
 const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([lab], i): TradeCfg => ({
   name: `${g}${i + 1}`, group: g, idea, combo: `${lab} · ${cmb}`,
@@ -290,7 +292,12 @@ const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([
 const MR_CFGS: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS.map((X, xi): TradeCfg => ({
   name: `mr${wi * MIRROR_XS.length + xi + 1}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
   label: `Бумага mr${wi * MIRROR_XS.length + xi + 1}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
-  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.95,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.85,
+})));
+const MR_CFGS_X: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS_EXTRA.map((X, xi): TradeCfg => ({
+  name: `mr${9 + wi * MIRROR_XS_EXTRA.length + xi}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
+  label: `Бумага mr${9 + wi * MIRROR_XS_EXTRA.length + xi}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.85,
 })));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
@@ -376,7 +383,7 @@ const TRADE_CFGS: TradeCfg[] = [
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
   ...BC_CFGS, // v41: бумажная ТС по BCRP
-  ...PAT_CFGS, ...MR_CFGS, // v43: свечные модели и «зеркало тени»
+  ...PAT_CFGS, ...MR_CFGS, ...MR_CFGS_X, // v43: свечные модели и «зеркало тени»
   ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
@@ -3882,6 +3889,10 @@ class ResearchLab {
           const ek = `${tcfg.name}|${market.eventSlug}|${side}`;
           if (!this.enWatch.has(ek)) this.enWatch.set(ek, { cfg: tcfg, market, side, e: entryRec, done: false });
           tj.st = "watch"; tj.why = undefined;
+        } else if (tcfg.group === "mr" && entryRec.price > tcfg.cap + 1e-9) {
+          // v45: «зеркало тени» покупает сразу по ask — но не дороже потолка (раньше потолок тут не проверялся: покупки по 0.98–0.99 съедали весь плюс)
+          this.tradeSkipped.add(tkey);
+          tj.st = "skip"; tj.why = `цена ${entryRec.price.toFixed(2)} выше потолка ${tcfg.cap.toFixed(2)} (дорого — не берём)`;
         } else {
           // v12: общий дедуп коллектива, как на странице («одна сделка на рынок и сторону»): первая по времени ТС покупает, остальные — виртуально (их результат идёт только в их дневную цель)
           const gk = tcfg.groupOne && tcfg.group ? `${tcfg.group}|${market.eventSlug}|${side}` : null;
@@ -4982,7 +4993,7 @@ class ResearchLab {
       const cur = feed.getLatestPrice();
       if (open === null || open === undefined || cur === null || !(open > 0)) continue;
       const pct = ((cur - open) / open) * 100;
-      for (const X of MIRROR_XS) {
+      for (const X of MIRROR_XS_ALL) {
         for (const dir of ["D", "U"] as const) {
           const k = `${m.eventSlug}|${X}|${dir}`;
           let st = this.mirrorSt.get(k) ?? 0;
