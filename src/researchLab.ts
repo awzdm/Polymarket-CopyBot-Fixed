@@ -268,12 +268,15 @@ const DIP_CFGS: TradeCfg[] = DP_ROWS.map(([idea, combo, low, buy], i) => ({
   filter: (e: LabEntry) => e.coin === "Bitcoin" || e.coin === "Ethereum",
 }));
 // ══ v41/v42: БУМАЖНЫЕ ТС по индикатору BCRP: после большой свечи (тело ≥1.5 ATR на Binance) в СЛЕДУЮЩЕМ окне берём ПРОТИВОПОЛОЖНУЮ сторону, когда цена токена дойдёт до 0.80. Все монеты. Деньги не тратят.
-// bc1 — 5-минутки, bc2 — 15-минутки, bc3 — часовые. Смотреть: «лаб сделки bc 24», «лаб итог»; выключить: «лаб тс выкл bc».
-const BC_CFGS: TradeCfg[] = [["bc1", "5м", "5-минутки"], ["bc2", "15м", "15-минутки"], ["bc3", "1ч", "часовые"]].map(([name, lab, txt]) => ({
-  name, group: "bc", idea: "bcrp", combo: `${lab} · тело ≥1.5 ATR`,
-  label: `Бумага ${name}: BCRP — большая свеча Binance (≥1.5 ATR) → следующее окно в ПРОТИВОПОЛОЖНУЮ сторону, вход по 0.80, ${txt}, все монеты`,
-  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: 0.8, exact: true, sizeRefPrice: 0.8, cap: enCapOf(0.8),
-}));
+// bc1-3 (вход 0.80), bc4-6 (0.60), bc7-9 (0.50): 5м / 15м / 1ч. Смотреть: «лаб сделки bc 24», «лаб итог»; выключить: «лаб тс выкл bc».
+const BC_TFS: Array<[string, string]> = [["5м", "5-минутки"], ["15м", "15-минутки"], ["1ч", "часовые"]];
+// v43: те же сигналы, но «если бы покупали дешевле»: вход по 0.60 (bc4-6) и по 0.50 (bc7-9). Бумага. Сравнение с bc1-3 (вход 0.80).
+const BC_LEVELS_PX: Array<[number, number]> = [[0.8, 1], [0.6, 4], [0.5, 7]]; // [цена входа, номер первой ТС]
+const BC_CFGS: TradeCfg[] = BC_LEVELS_PX.flatMap(([px, n0]) => BC_TFS.map(([lab, txt], i): TradeCfg => ({
+  name: `bc${n0 + i}`, group: "bc", idea: "bcrp", combo: `${lab} · тело ≥1.5 ATR`,
+  label: `Бумага bc${n0 + i}: BCRP — большая свеча Binance (≥1.5 ATR) → следующее окно в ПРОТИВОПОЛОЖНУЮ сторону, вход по ${px.toFixed(2)}, ${txt}, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
+})));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
   {
