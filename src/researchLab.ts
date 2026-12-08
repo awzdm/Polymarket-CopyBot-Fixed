@@ -172,7 +172,7 @@ const enCapOf = (p: number): number => Math.min(0.99, Math.round((p + EN_SLIP / 
 // ══ v33: БУМАЖНЫЕ коллективы (реальных денег нет, торгуют ТОЛЬКО виртуально) — взяты из «Сохранённых коллективов» страницы (выгрузка 2026-12-02, «реально», потолок +7¢, ставка $1.1, «одна сделка на рынок» выкл), ТОЛЬКО BTC+ETH.
 // Каждая строка: [идея, ячейка (как на странице), уровень «особого входа», ¢]. Группы: n18, n19, n26 (№18/№19/№26 из выгрузки) и t7 (коллектив из 7 ТС «ИДЕЯ 1»).
 // Смотреть отдельно: «лаб сделки n19 24» (сделки коллектива за 24 ч), «лаб сделки n19a» (одна ТС), «лаб сделки n19 3д все». Выключить/включить: «лаб тс выкл n19» / «лаб тс вкл n19».
-const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот", pinbar: "Пин-бар", sweep: "Ложный пробой", engulf: "Поглощение", bcw: "BCRP + тень", mirror: "Зеркало тени", pinocchio: "Пиноккио (пин-бар)", tape: "Лента Binance" };
+const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот", pinbar: "Пин-бар", sweep: "Ложный пробой", engulf: "Поглощение", bcw: "BCRP + тень", mirror: "Зеркало тени", pinocchio: "Пиноккио (пин-бар)" };
 const paperSet = (group: string, title: string, rows: Array<[string, string, number]>): TradeCfg[] =>
   rows.map(([idea, combo, lvl], i) => ({
     name: `${group}${String.fromCharCode(97 + i)}`, group, idea, combo,
@@ -296,12 +296,6 @@ const PN_CFGS: TradeCfg[] = [0.5, 0.6, 0.8, 0.9].flatMap((px, li) => BC_TFS.map(
   label: `Бумага pn${li * 3 + ti + 1}: Pinocchio (пин-бар), ${lab}, вход по ${px.toFixed(2)}, все монеты`,
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
 })));
-// ══ v49: ТС по ленте Binance (бумага, «тихие», только 5м, все монеты): tp1 «поток за ценой», tp2 «дивергенция», tp3 «всплеск». Вход сразу по ask, не дороже 0.75. Смотреть: «лаб сделки tp 24», «лаб лента».
-const TP_CFGS: TradeCfg[] = [["tp1", "поток за ценой"], ["tp2", "дивергенция"], ["tp3", "всплеск"]].map(([name, combo]) => ({
-  name, group: "tp", idea: "tape", combo,
-  label: `Бумага ${name}: лента Binance — «${combo}», 5м, вход сразу (не дороже 0.75), все монеты`,
-  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.7, cap: 0.75,
-}));
 const MR_CFGS: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS.map((X, xi): TradeCfg => ({
   name: `mr${wi * MIRROR_XS.length + xi + 1}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
   label: `Бумага mr${wi * MIRROR_XS.length + xi + 1}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
@@ -396,7 +390,7 @@ const TRADE_CFGS: TradeCfg[] = [
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
   ...BC_CFGS, // v41: бумажная ТС по BCRP
-  ...PAT_CFGS, ...MR_CFGS, ...MR_CFGS_X, ...PN_CFGS, ...TP_CFGS, // v43: свечные модели и «зеркало тени»
+  ...PAT_CFGS, ...MR_CFGS, ...MR_CFGS_X, ...PN_CFGS, // v43: свечные модели и «зеркало тени»
   ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
@@ -546,7 +540,7 @@ async function fetchBids(tokenId: string): Promise<Array<[number, number]> | nul
 
 // v8 (разовая миграция): торгует только «Набор 2» (группа k2, 18 ТС): ставка $1.1, цель дня +$0.25 у каждой, старт 2026-11-17 00:00 UTC. Все остальные ТС выключены.
 // v9 (разовая миграция): в боте остался ТОЛЬКО «Набор 1007» (группа k8, s01…s08): ставка $1.1, цель дня +$0.5 у каждой, все включены.
-const PAPER_GROUPS = new Set(["bc", "pb", "fb", "en", "bw", "mr", "pn", "tp"]); // v43
+const PAPER_GROUPS = new Set(["bc", "pb", "fb", "en", "bw", "mr", "pn"]); // v43
 function applyV9(): void {
   for (const c of TRADE_CFGS) { c.on = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 1; c.paper = false; }
 }
@@ -952,97 +946,6 @@ class BcrpTracker {
   }
 }
 const bcrpTracker = new BcrpTracker();
-
-// ══ v49: ЛЕНТА BINANCE (скорость, перекос покупок/продаж). Берём агрегированные сделки (aggTrades) раз в секунду по каждой монете, копим по секундам.
-// Скорость: $/сек за последние N секунд ÷ обычный $/сек за предыдущие 10 минут (1.0 = как обычно, 3 = втрое быстрее).
-// Перекос: доля агрессивных ПОКУПОК в $ за последние N секунд (0.5 = поровну, >0.5 давят покупатели, <0.5 — продавцы).
-type TapeM = { r5: number; r10: number; bs10: number; bs30: number; usd10: number; base: number; n10: number };
-class TapeTracker {
-  private b = new Map<string, Map<number, { n: number; buy: number; sell: number }>>(); // монета → секунда → итоги
-  private lastId = new Map<string, number>();
-  private hostIdx = 0;
-  private busy = new Set<string>();
-  private okAt = new Map<string, number>();
-  private cache = new Map<string, { sec: number; m: TapeM | null }>();
-  private firstSec = new Map<string, number>();
-  private async poll(coin: string): Promise<void> {
-    const sym = BINANCE_SYMBOLS[coin];
-    if (!sym || this.busy.has(coin)) return;
-    this.busy.add(coin);
-    try {
-      for (let a = 0; a < BINANCE_HOSTS.length; a++) {
-        const host = BINANCE_HOSTS[(this.hostIdx + a) % BINANCE_HOSTS.length];
-        try {
-          const last = this.lastId.get(coin);
-          const url = `${host}/api/v3/aggTrades?symbol=${sym}&limit=1000${last !== undefined ? `&fromId=${last + 1}` : ""}`;
-          const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-          if (!r.ok) continue;
-          const rows = (await r.json()) as any[];
-          if (!Array.isArray(rows)) continue;
-          this.hostIdx = (this.hostIdx + a) % BINANCE_HOSTS.length;
-          let m = this.b.get(coin);
-          if (!m) { m = new Map(); this.b.set(coin, m); }
-          for (const x of rows) {
-            const id = Number(x.a);
-            if (last !== undefined && id <= last) continue;
-            const sec = Math.floor(Number(x.T) / 1000);
-            const usd = Number(x.p) * Number(x.q);
-            if (!(usd > 0)) continue;
-            let c = m.get(sec);
-            if (!c) { c = { n: 0, buy: 0, sell: 0 }; m.set(sec, c); }
-            c.n++;
-            if (x.m === true) c.sell += usd; else c.buy += usd; // m=true: покупатель — пассивный (мейкер), значит агрессор ПРОДАЁТ
-            this.lastId.set(coin, Math.max(this.lastId.get(coin) ?? 0, id));
-            if (!this.firstSec.has(coin)) this.firstSec.set(coin, sec);
-          }
-          const cut = Math.floor(Date.now() / 1000) - 720;
-          for (const k of m.keys()) if (k < cut) m.delete(k);
-          this.okAt.set(coin, Date.now());
-          return;
-        } catch { /* следующий хост */ }
-      }
-    } finally { this.busy.delete(coin); }
-  }
-  start(): void {
-    setInterval(() => { for (const coin of Object.keys(BINANCE_SYMBOLS)) void this.poll(coin); }, 1000);
-  }
-  /** Метрики ленты монеты на сейчас (null — мало данных: нужно хотя бы ~2 минуты работы) */
-  metrics(coin: string): TapeM | null {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const cc = this.cache.get(coin);
-    if (cc && cc.sec === nowSec) return cc.m;
-    const m = this.b.get(coin);
-    const t0 = this.firstSec.get(coin);
-    let out: TapeM | null = null;
-    if (m && t0 !== undefined && nowSec - t0 >= 120 && Date.now() - (this.okAt.get(coin) ?? 0) < 5000) {
-      let usd5 = 0, usd10 = 0, buy10 = 0, buy30 = 0, tot30 = 0, n10 = 0, baseUsd = 0, baseSecs = 0;
-      const histSecs = Math.min(600, nowSec - t0 - 10);
-      for (let s2 = nowSec - 1; s2 >= nowSec - 600; s2--) { // последняя неполная секунда не берётся
-        const c = m.get(s2);
-        const age = nowSec - s2;
-        const tot = c ? c.buy + c.sell : 0;
-        if (age <= 5) usd5 += tot;
-        if (age <= 10) { usd10 += tot; buy10 += c?.buy ?? 0; n10 += c?.n ?? 0; }
-        if (age <= 30) { buy30 += c?.buy ?? 0; tot30 += tot; }
-        if (age > 10 && age <= 10 + histSecs) { baseUsd += tot; baseSecs++; }
-      }
-      const base = baseSecs > 0 ? baseUsd / baseSecs : 0;
-      if (base > 0) out = { r5: usd5 / 5 / base, r10: usd10 / 10 / base, bs10: usd10 > 0 ? buy10 / usd10 : 0.5, bs30: tot30 > 0 ? buy30 / tot30 : 0.5, usd10, base, n10 };
-    }
-    this.cache.set(coin, { sec: nowSec, m: out });
-    return out;
-  }
-  statusText(): string {
-    const lines: string[] = [];
-    for (const coin of Object.keys(BINANCE_SYMBOLS)) {
-      const x = this.metrics(coin);
-      const nm = COIN_SHORT[coin] ?? coin;
-      lines.push(x ? `${nm}: скорость ×${x.r10.toFixed(2)} (5с ×${x.r5.toFixed(2)}), покупки ${(x.bs30 * 100).toFixed(0)}% за 30с / ${(x.bs10 * 100).toFixed(0)}% за 10с, сделок за 10с ${x.n10}` : `${nm}: данных ещё мало (нужно ~2 мин после запуска)`);
-    }
-    return lines.join("\n");
-  }
-}
-const tapeTracker = new TapeTracker();
 const COIN_SHORT: Record<string, string> = {
   Bitcoin: "BTC",
   Ethereum: "ETH",
@@ -4023,7 +3926,7 @@ class ResearchLab {
           const ek = `${tcfg.name}|${market.eventSlug}|${side}`;
           if (!this.enWatch.has(ek)) this.enWatch.set(ek, { cfg: tcfg, market, side, e: entryRec, done: false });
           tj.st = "watch"; tj.why = undefined;
-        } else if ((tcfg.group === "mr" || tcfg.group === "tp") && entryRec.price > tcfg.cap + 1e-9) {
+        } else if (tcfg.group === "mr" && entryRec.price > tcfg.cap + 1e-9) {
           // v45: «зеркало тени» покупает сразу по ask — но не дороже потолка (раньше потолок тут не проверялся: покупки по 0.98–0.99 съедали весь плюс)
           this.tradeSkipped.add(tkey);
           tj.st = "skip"; tj.why = `цена ${entryRec.price.toFixed(2)} выше потолка ${tcfg.cap.toFixed(2)} (дорого — не берём)`;
@@ -4065,25 +3968,6 @@ class ResearchLab {
     }
     for (const mc of this.mirrorFire.get(`${market.eventSlug}|${side}`) ?? []) emit("mirror", mc); // v43: «зеркало тени» (внутри окна, без ограничения 90с)
     if (market.windowMinutes !== TARGET_WINDOW_MINUTES) return count; // остальные идеи LAB — только для 5-минуток
-
-    // ── v49: ЛЕНТА BINANCE (3 бумажные идеи, только 5-мин, окно 30–240 с от открытия) ──
-    {
-      const el = (now - openTimeMs) / 1000;
-      const tm = el >= 30 && el <= 240 ? tapeTracker.metrics(market.coin) : null;
-      const feedT = PRICE_FEEDS[market.coin];
-      const opT = this.openPrices.get(market.eventSlug);
-      const curT = feedT?.getLatestPrice();
-      if (tm && opT && curT) {
-        const pctT = ((curT - opT) / opT) * 100; // на сколько % цена выше (+) / ниже (−) открытия окна
-        const up = side === "Up";
-        // 1) «Поток за ценой»: цена ушла от открытия в нашу сторону (≥0.03%), и поток в ту же сторону (перекос ≥65/35, лента ≥1.5× обычной)
-        if (tm.r10 >= 1.5 && (up ? pctT >= 0.03 && tm.bs30 >= 0.65 : pctT <= -0.03 && tm.bs30 <= 0.35)) emit("tape", "поток за ценой");
-        // 2) «Дивергенция» (против цены): цена ушла в одну сторону (≥0.05%), а поток уже давит в обратную (перекос ≥65/35, лента ≥1.5×) → берём сторону потока
-        if (tm.r10 >= 1.5 && (up ? pctT <= -0.05 && tm.bs30 >= 0.65 : pctT >= 0.05 && tm.bs30 <= 0.35)) emit("tape", "дивергенция");
-        // 3) «Всплеск»: лента за последние 5с в ≥4 раза быстрее обычной, и почти односторонняя (≥75/25 за 10с) → в сторону потока
-        if (tm.r5 >= 4 && (up ? tm.bs10 >= 0.75 : tm.bs10 <= 0.25)) emit("tape", "всплеск");
-      }
-    }
 
     // ── 1. «Запас» ──
     if (price >= MARGIN_PRICE_LOW && price <= MARGIN_PRICE_HIGH && ask <= MARGIN_PRICE_HIGH && dirMove > 0) {
@@ -7184,7 +7068,6 @@ class ResearchLab {
     setInterval(() => this.tjSave(), 30 * 1000);
     this.postWatch.start();
     htfTracker.load();
-    tapeTracker.start(); // v49: лента сделок Binance
     bcrpTracker.start(); // v41/v42: свечи Binance для BCRP (все монеты, 5м/15м/1ч)
     htfTracker.sample();
     setInterval(() => htfTracker.sample(), HTF_STEP_MS);
@@ -8613,11 +8496,6 @@ async function pollTelegramCommands(
               await telegram?.send(escapeTelegramHtml(`✅ ${act === "вкл" ? "На бумагу (реальных денег нет)" : "Снова реальная торговля"}: ${targets.map((c) => c.name).join(", ")}.`));
             }
           }
-          continue;
-        }
-
-        if (text === "лаб лента" || text === "/lab_tape") {
-          await telegram?.send(escapeTelegramHtml(`📈 Лента Binance сейчас (скорость 1.0 = как обычно за последние 10 мин; «покупки» = доля агрессивных покупок в $):\n${tapeTracker.statusText()}`));
           continue;
         }
 
