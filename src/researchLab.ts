@@ -172,7 +172,7 @@ const enCapOf = (p: number): number => Math.min(0.99, Math.round((p + EN_SLIP / 
 // ══ v33: БУМАЖНЫЕ коллективы (реальных денег нет, торгуют ТОЛЬКО виртуально) — взяты из «Сохранённых коллективов» страницы (выгрузка 2026-12-02, «реально», потолок +7¢, ставка $1.1, «одна сделка на рынок» выкл), ТОЛЬКО BTC+ETH.
 // Каждая строка: [идея, ячейка (как на странице), уровень «особого входа», ¢]. Группы: n18, n19, n26 (№18/№19/№26 из выгрузки) и t7 (коллектив из 7 ТС «ИДЕЯ 1»).
 // Смотреть отдельно: «лаб сделки n19 24» (сделки коллектива за 24 ч), «лаб сделки n19a» (одна ТС), «лаб сделки n19 3д все». Выключить/включить: «лаб тс выкл n19» / «лаб тс вкл n19».
-const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот", pinbar: "Пин-бар", sweep: "Ложный пробой", engulf: "Поглощение", bcw: "BCRP + тень", mirror: "Зеркало тени" };
+const PAPER_IDEA_NAME: Record<string, string> = { fair1: "СЦ σ60с", fair2: "СЦ σ120с", cheap: "Недооценка", model: "Модель цены", bcrp: "BCRP: большая свеча → разворот", pinbar: "Пин-бар", sweep: "Ложный пробой", engulf: "Поглощение", bcw: "BCRP + тень", mirror: "Зеркало тени", pinocchio: "Пиноккио (пин-бар)" };
 const paperSet = (group: string, title: string, rows: Array<[string, string, number]>): TradeCfg[] =>
   rows.map(([idea, combo, lvl], i) => ({
     name: `${group}${String.fromCharCode(97 + i)}`, group, idea, combo,
@@ -289,6 +289,13 @@ const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([
   label: `Бумага ${g}${i + 1}: ${PAPER_IDEA_NAME[idea] ?? idea} (${cmb}), ${lab}, вход по 0.80, все монеты`,
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, entryPx: 0.8, exact: true, sizeRefPrice: 0.8, cap: enCapOf(0.8),
 })));
+// ══ v48: «Pinocchio Bar v4» (пин-бар по индикатору с TradingView, настройки по умолчанию): после закрытия пин-бара в СЛЕДУЮЩЕМ окне берём ту же сторону (бычий → Up, медвежий → Down).
+// pn1-3: вход по 0.50, pn4-6: 0.60, pn7-9: 0.80, pn10-12: 0.90 (в каждой четвёрке: 5м / 15м / 1ч). Все монеты, бумага, «тихие». Смотреть: «лаб сделки pn 24».
+const PN_CFGS: TradeCfg[] = [0.5, 0.6, 0.8, 0.9].flatMap((px, li) => BC_TFS.map(([lab], ti): TradeCfg => ({
+  name: `pn${li * 3 + ti + 1}`, group: "pn", idea: "pinocchio", combo: `${lab} · Pinocchio`,
+  label: `Бумага pn${li * 3 + ti + 1}: Pinocchio (пин-бар), ${lab}, вход по ${px.toFixed(2)}, все монеты`,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
+})));
 const MR_CFGS: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS.map((X, xi): TradeCfg => ({
   name: `mr${wi * MIRROR_XS.length + xi + 1}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
   label: `Бумага mr${wi * MIRROR_XS.length + xi + 1}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
@@ -383,7 +390,7 @@ const TRADE_CFGS: TradeCfg[] = [
   },
   ...W3_CFGS, // v36: реальный коллектив w3 (3 ТС, вход 0.90)
   ...BC_CFGS, // v41: бумажная ТС по BCRP
-  ...PAT_CFGS, ...MR_CFGS, ...MR_CFGS_X, // v43: свечные модели и «зеркало тени»
+  ...PAT_CFGS, ...MR_CFGS, ...MR_CFGS_X, ...PN_CFGS, // v43: свечные модели и «зеркало тени»
   ...DIP_CFGS, // v40: бумажный коллектив dp (вход после дна)
   ...R24_CFGS, // v35: реальные ТС коллектива №24 (выключены, пока не включишь)
   ...PAPER_CFGS, // v33: бумажные коллективы n18, n19, n26, t7
@@ -533,7 +540,7 @@ async function fetchBids(tokenId: string): Promise<Array<[number, number]> | nul
 
 // v8 (разовая миграция): торгует только «Набор 2» (группа k2, 18 ТС): ставка $1.1, цель дня +$0.25 у каждой, старт 2026-11-17 00:00 UTC. Все остальные ТС выключены.
 // v9 (разовая миграция): в боте остался ТОЛЬКО «Набор 1007» (группа k8, s01…s08): ставка $1.1, цель дня +$0.5 у каждой, все включены.
-const PAPER_GROUPS = new Set(["bc", "pb", "fb", "en", "bw", "mr"]); // v43
+const PAPER_GROUPS = new Set(["bc", "pb", "fb", "en", "bw", "mr", "pn"]); // v43
 function applyV9(): void {
   for (const c of TRADE_CFGS) { c.on = true; c.shares = undefined; c.size = 1.1; c.goalP = 0; c.goalL = 0; c.goalW = 1; c.paper = false; }
 }
@@ -867,6 +874,12 @@ class BcrpTracker {
               if (c.c > c.o && pv.c < pv.o && c.c >= pv.o && c.o <= pv.c) L.push({ side: "Up", idea: "engulf", combo: `${lab} · поглощение (тело ≥${nm} ATR)` });
               if (c.c < c.o && pv.c > pv.o && c.c <= pv.o && c.o >= pv.c) L.push({ side: "Down", idea: "engulf", combo: `${lab} · поглощение (тело ≥${nm} ATR)` });
             }
+          }
+          // 6) v48: индикатор «Pinocchio Bar v4» (настройки по умолчанию): тело ≤5.5% диапазона, «нос» ≥70% диапазона, другая тень ≤30% → бычий пин = Up, медвежий = Down (В ТУ ЖЕ сторону, куда указывает нос-отказ)
+          if (range > 0) {
+            const bodyPct = (body / range) * 100, lowPct = (loW / range) * 100, upPct = (upW / range) * 100;
+            if (bodyPct <= 5.5 && lowPct >= 70 && upPct <= 30) L.push({ side: "Up", idea: "pinocchio", combo: `${lab} · Pinocchio` });
+            if (bodyPct <= 5.5 && upPct >= 70 && lowPct <= 30) L.push({ side: "Down", idea: "pinocchio", combo: `${lab} · Pinocchio` });
           }
           // 5) BCRP + тень: большая свеча (тело ≥1.5 ATR) с тенью ПРОТИВ тела (≥25/50% тела) → против тела
           if (body >= BCRP_MULT * a) {
