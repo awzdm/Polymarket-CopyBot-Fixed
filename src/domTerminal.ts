@@ -692,11 +692,14 @@ canvas{display:block;width:100%}
 canvas{user-select:none;-webkit-user-select:none}
 .tabs{display:inline-flex;gap:4px}
 .fin{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
-.finbig{font-size:20px}
+.finbig{font-size:16px}
+.info{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.info>div{flex:1 1 auto;margin:0!important;padding:4px 10px!important}
+#help{display:none;position:fixed;left:12px;right:12px;bottom:12px;max-height:55vh;overflow:auto;z-index:8;background:var(--panel);border:1px solid var(--acc);border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.5)}#help.show{display:block}
+.charts{margin-top:0!important}
 .charts{display:grid;grid-template-columns:minmax(0,var(--cwa,1fr)) 8px minmax(0,var(--cwb,1fr));margin-top:8px}
 .charts canvas{height:var(--chh,340px)}
 .vsp{cursor:col-resize;position:relative}.vsp:hover,.vsp.drag{background:var(--acc);opacity:.5}
-.rsz{height:10px;margin-top:2px;cursor:row-resize;border-radius:4px;position:relative}.rsz:after{content:'';position:absolute;left:50%;top:3px;width:60px;height:3px;margin-left:-30px;border-radius:2px;background:var(--line)}.rsz:hover:after,.rsz.drag:after{background:var(--acc)}
+.rsz{height:10px;margin:3px 0 3px;cursor:row-resize;border-radius:4px;position:relative}.rsz:after{content:'';position:absolute;left:50%;top:3px;width:60px;height:3px;margin-left:-30px;border-radius:2px;background:var(--line)}.rsz:hover:after,.rsz.drag:after{background:var(--acc)}
 @media (max-width:900px){.charts{grid-template-columns:minmax(0,1fr)}.vsp{display:none}}
 </style></head><body>
 <div class="top">
@@ -710,23 +713,23 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bHelp">? справка</button><button class="btn" id="theme">☾/☀</button>
 </div>
-<div class="fin" id="fin"><span class="mut">ФИНРЕЗ (бумага)</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
-<div class="head" id="head">Загрузка…</div>
+<div class="info"><div class="fin" id="fin"><span class="mut">ФИНРЕЗ (бумага)</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
+<div class="head" id="head">Загрузка…</div></div>
 <div class="grid">
   <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas><div class="foot"><div class="frow" id="chUp"></div><div class="frow" id="posUp"></div><div class="frow"><button class="btn sm" id="exitUp">Выйти (Д)</button><button class="btn sm" id="cancelUp">Снять лимитки (пробел)</button><span class="mut" id="hintUp"></span></div></div></div>
   <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas><div class="foot"><div class="frow" id="chDown"></div><div class="frow" id="posDown"></div><div class="frow"><button class="btn sm" id="exitDown">Выйти (Д)</button><button class="btn sm" id="cancelDown">Снять лимитки (пробел)</button><span class="mut" id="hintDown"></span></div></div></div>
   <div hidden><span id="tabT"></span><span id="tabJ"></span><span id="tapesum"></span><div id="tape"></div></div>
 </div>
+<div class="rsz" id="rsz" title="тяни вверх/вниз — граница между стаканами и графиками"></div>
 <div class="charts" id="charts">
-  <div class="box"><h3><span id="clT">Chainlink</span><span id="clS" class="mut"></span></h3><canvas id="cCl"></canvas></div>
+  <div class="box"><h3><span id="clT">Chainlink</span><span><span id="clS" class="mut"></span> <button class="btn sm" id="rsCl" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cCl"></canvas></div>
   <div class="vsp" id="vsp" title="тяни — меняй ширину графиков"></div>
-  <div class="box"><h3><span id="bnT">Binance</span><span id="bnS" class="mut"></span></h3><canvas id="cBn"></canvas></div>
+  <div class="box"><h3><span id="bnT">Binance</span><span><span id="bnS" class="mut"></span> <button class="btn sm" id="rsBn" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cBn"></canvas></div>
 </div>
-<div class="rsz" id="rsz" title="тяни — меняй высоту графиков"></div>
 <div class="toast" id="toast"></div>
-<div class="note">Левый Shift — вернуть центр обоих стаканов. Графики: тяни полоску под ними (высота) или перегородку между ними (ширина), двойной клик по полоске — сброс. Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
+<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Полоска между стаканами и графиками — высота графиков, перегородка между графиками — ширина. Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
 var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
@@ -788,6 +791,8 @@ function updBtns(){
   el("bProf").className="btn"+(showProf?" on":"");el("bProf").textContent="кластеры: "+(showProf?"вкл":"выкл");
   el("bDens").textContent="плотность ×"+dmult;
 }
+function booksH(){var cv=el("cUp"),ft=cv.parentNode.querySelector(".foot"),top=cv.getBoundingClientRect().top+window.scrollY,below=el("charts").offsetHeight+el("rsz").offsetHeight+14;return Math.max(200,Math.floor(window.innerHeight-top-(ft?ft.offsetHeight:80)-below-4))}
+el("bHelp").onclick=function(){el("help").classList.toggle("show")};
 function recenter(){auto=true;["Up","Down"].forEach(function(t){var v=V[t];if(v.have)v.tgt=(v.bb+v.ba)/2});updBtns()}
 el("theme").onclick=function(){document.documentElement.classList.toggle("light");applyPal();save();tapeDirty=true};
 el("bAuto").onclick=function(){if(auto){auto=false;updBtns()}else recenter()};
@@ -1049,7 +1054,7 @@ function connect(){
 // ───── рисование ─────
 var FAM="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 function draw(tok,dt){
-  var v=V[tok],c=v.c,W=c.parentNode.clientWidth,H=Math.max(320,window.innerHeight-268),dpr=window.devicePixelRatio||1;
+  var v=V[tok],c=v.c,W=c.parentNode.clientWidth,H=booksH(),dpr=window.devicePixelRatio||1;
   if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);c.style.height=H+"px"}
   var ctx=c.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
   var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
@@ -1239,7 +1244,7 @@ el("finReset").onclick=function(){
 
 // ───── графики 5м: Chainlink (как считает Polymarket) и Binance ─────
 var CTF=300000,MOCKC=/*MOCK*/false,BASEP={BTC:50000,ETH:3000,SOL:150,XRP:2.4,DOGE:0.2},CSLOT=11;
-function mkCh(id){return{cv:el(id),c:[],tw:[],px:null,tickAt:0,wsAt:0,ok:false,y0:0,y1:0,have:false,hx:null,hy:null,st:null}}
+function mkCh(id){return{cv:el(id),c:[],tw:[],px:null,tickAt:0,wsAt:0,ok:false,y0:0,y1:0,have:false,hx:null,hy:null,st:null,slot:CSLOT,xo:0,man:false,my0:0,my1:0}}
 var CH={cl:mkCh("cCl"),bn:mkCh("cBn")};
 var clES=null,bnWS=null,bnTimer=null,bnPoll=null,bnHostI=0,bnGen=0;
 function candleAdd(arr,t,px){
@@ -1338,15 +1343,18 @@ function drawChart(kind,dt){
     arr=pc.concat(arr);
   }
   if(!arr.length){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("ждём данные…",10,20);return}
-  var AX=72,BH=20,TP=10,slot=CSLOT,plotW=W-AX,plotH=H-BH-TP,lastT=arr[arr.length-1].t;
-  var xl=function(t){return plotW-3*slot-(lastT-t)/CTF*slot};
+  var AX=72,BH=20,TP=10,slot=ch.slot,plotW=W-AX,plotH=H-BH-TP,lastT=arr[arr.length-1].t;
+  ch.xo=Math.max(-plotW*0.7,Math.min(Math.max(0,arr.length*slot-plotW*0.4),ch.xo));
+  var xl=function(t){return plotW-3*slot+ch.xo-(lastT-t)/CTF*slot};
   var vis=[];for(i=0;i<arr.length;i++)if(xl(arr[i].t)>-slot)vis.push(arr[i]);
+  if(!vis.length)vis.push(arr[arr.length-1]);
   var m=vis.length,lo=1e18,hi=-1e18,tw=kind==="cl"?ch.tw:null,info=kind==="cl"?twInfo():null;
-  for(i=0;i<m;i++){if(vis[i].l<lo)lo=vis[i].l;if(vis[i].h>hi)hi=vis[i].h}
+  for(i=0;i<m;i++){if(xl(vis[i].t)>plotW)continue;if(vis[i].l<lo)lo=vis[i].l;if(vis[i].h>hi)hi=vis[i].h}
+  if(lo>hi){lo=arr[arr.length-1].l;hi=arr[arr.length-1].h}
   if(tw){var tL=vis[0].t;for(i=0;i<tw.length;i++)if(tw[i][0]>=tL){if(tw[i][1]<lo)lo=tw[i][1];if(tw[i][1]>hi)hi=tw[i][1]}}
   if(ch.px){if(ch.px<lo)lo=ch.px;if(ch.px>hi)hi=ch.px}
   var pd=(hi-lo)*0.12||hi*0.0005;lo-=pd;hi+=pd;
-  if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{var ez=1-Math.exp(-dt/140);ch.y0+=(lo-ch.y0)*ez;ch.y1+=(hi-ch.y1)*ez}
+  if(ch.man){ch.y0=ch.my0;ch.y1=ch.my1;ch.have=true}else if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{var ez=1-Math.exp(-dt/140);ch.y0+=(lo-ch.y0)*ez;ch.y1+=(hi-ch.y1)*ez}
   var y0=ch.y0,y1=ch.y1,yOf=function(p){return TP+(y1-p)/(y1-y0)*plotH};
   // сетка цен
   var step=niceStep((y1-y0)/5),gp=Math.ceil(y0/step)*step;
@@ -1378,7 +1386,7 @@ function drawChart(kind,dt){
     }
     ctx.restore();
   }
-  var curK=vis[m-1];
+  var curK=arr[arr.length-1];
   if(kind==="bn"){var oy=yOf(curK.o);ctx.save();ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.beginPath();ctx.moveTo(xw,oy);ctx.lineTo(plotW,oy);ctx.stroke();ctx.restore()}
   // текущая цена
   if(ch.px){
@@ -1392,9 +1400,10 @@ function drawChart(kind,dt){
     ctx.fillStyle="#f0c040";ctx.fillText("— TWAP 60с",8,ly);ctx.fillStyle="#ff9a2e";ctx.fillText("··· цена-цель (TWAP на старте окна)",92,ly);
     if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText("сейчас: "+(up2?"UP":"DOWN")+"  "+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
   }
+  if(ch.man||ch.xo!==0||ch.slot!==CSLOT){ctx.textAlign="right";ctx.fillStyle="#ff9a2e";ctx.fillText("вручную · 2× клик = авто",plotW-8,12);ctx.textAlign="left"}
   // перекрестие
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
-    var tt=lastT-((plotW-3*slot-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
+    var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
     for(i=0;i<m;i++)if(vis[i].t===bk){kc=vis[i];break}
     ctx.fillStyle="rgba(255,255,255,.25)";ctx.fillRect(ch.hx,TP,1,plotH);ctx.fillRect(0,ch.hy,plotW,1);
     var hp=y1-(ch.hy-TP)/plotH*(y1-y0);ctx.fillStyle="#3a4756";ctx.fillRect(plotW,ch.hy-8,AX,16);ctx.fillStyle="#fff";ctx.textAlign="left";ctx.fillText(fmtP(hp,hi),plotW+4,ch.hy);
@@ -1402,10 +1411,38 @@ function drawChart(kind,dt){
   }
 }
 ["cl","bn"].forEach(function(k2){
-  var c=CH[k2].cv;
-  c.addEventListener("mousemove",function(e){CH[k2].hx=e.offsetX;CH[k2].hy=e.offsetY});
-  c.addEventListener("mouseleave",function(){CH[k2].hx=null;CH[k2].hy=null});
-  c.addEventListener("wheel",function(e){e.preventDefault();CSLOT=Math.max(5,Math.min(22,CSLOT+(e.deltaY>0?-1:1)))},{passive:false});
+  var ch=CH[k2],c=ch.cv,AXW=72,BHH=20,TPP=10,d=null;
+  function zone(e){var W=c.clientWidth,H=c.clientHeight;return e.offsetX>=W-AXW?"price":(e.offsetY>=H-BHH?"time":"plot")}
+  function toMan(){if(!ch.man){ch.man=true;ch.my0=ch.y0;ch.my1=ch.y1}}
+  function reset(){ch.man=false;ch.xo=0;ch.slot=CSLOT;ch.have=false}
+  el(k2==="cl"?"rsCl":"rsBn").onclick=reset;
+  c.addEventListener("dblclick",reset);
+  c.addEventListener("pointerdown",function(e){
+    if(e.button!==0||!ch.have)return;
+    c.setPointerCapture(e.pointerId);
+    d={z:zone(e),x:e.clientX,y:e.clientY,xo:ch.xo,slot:ch.slot,y0:ch.y0,y1:ch.y1,v:false};
+  });
+  c.addEventListener("pointermove",function(e){
+    ch.hx=e.offsetX;ch.hy=e.offsetY;
+    if(!d){var z=zone(e);c.style.cursor=z==="price"?"ns-resize":(z==="time"?"ew-resize":"crosshair");return}
+    var dx=e.clientX-d.x,dy=e.clientY-d.y,plotH=Math.max(50,c.clientHeight-BHH-TPP);
+    if(d.z==="price"){toMan();var f=Math.exp(dy/150),mid=(d.y0+d.y1)/2,half=(d.y1-d.y0)/2*f;ch.my0=mid-half;ch.my1=mid+half}
+    else if(d.z==="time"){ch.slot=Math.max(3,Math.min(40,d.slot*Math.exp(dx/200)))}
+    else{
+      ch.xo=d.xo+dx;
+      if(d.v||Math.abs(dy)>4){d.v=true;toMan();var sh=dy/plotH*(d.y1-d.y0);ch.my0=d.y0+sh;ch.my1=d.y1+sh}
+    }
+  });
+  var end=function(){d=null};
+  c.addEventListener("pointerup",end);c.addEventListener("pointercancel",end);
+  c.addEventListener("mouseleave",function(){ch.hx=null;ch.hy=null});
+  c.addEventListener("wheel",function(e){
+    e.preventDefault();
+    if(zone(e)==="price"&&ch.have){
+      toMan();var f=e.deltaY>0?1.12:0.89,p=ch.y1-(e.offsetY-TPP)/Math.max(50,c.clientHeight-BHH-TPP)*(ch.y1-ch.y0);
+      ch.my0=p-(p-ch.my0)*f;ch.my1=p+(ch.my1-p)*f;
+    }else ch.slot=Math.max(3,Math.min(40,ch.slot*(e.deltaY>0?0.9:1.1)));
+  },{passive:false});
 });
 function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
 function chartUI(){
@@ -1448,12 +1485,12 @@ function ui(){
   footUI();finUI();chartUI();
 }
 
-// ───── размер графиков руками: тяни полоску снизу (высота) и перегородку между ними (ширина) ─────
+// ───── размер графиков руками: полоска над ними (высота) и перегородка между ними (ширина) ─────
 (function(){
-  var root=document.documentElement.style,box=el("charts"),H=340,R=0.5;
-  try{var z=JSON.parse(localStorage.getItem("chartSize")||"{}");if(z.h>=120&&z.h<=1200)H=z.h;if(z.r>=0.15&&z.r<=0.85)R=z.r}catch(e){}
+  var root=document.documentElement.style,box=el("charts"),H=Math.round(window.innerHeight*0.34),R=0.5;
+  try{var z=JSON.parse(localStorage.getItem("chartSize2")||"{}");if(z.h>=100&&z.h<=1200)H=z.h;if(z.r>=0.15&&z.r<=0.85)R=z.r}catch(e){}
   function apply(){root.setProperty("--chh",H+"px");root.setProperty("--cwa",(R*2).toFixed(3)+"fr");root.setProperty("--cwb",((1-R)*2).toFixed(3)+"fr")}
-  function keep(){try{localStorage.setItem("chartSize",JSON.stringify({h:H,r:R}))}catch(e){}}
+  function keep(){try{localStorage.setItem("chartSize2",JSON.stringify({h:H,r:R}))}catch(e){}}
   function drag(h,move){
     h.addEventListener("pointerdown",function(e){
       e.preventDefault();h.setPointerCapture(e.pointerId);h.classList.add("drag");
@@ -1462,9 +1499,9 @@ function ui(){
       h.addEventListener("pointermove",mv);h.addEventListener("pointerup",up);
     });
   }
-  drag(el("rsz"),function(ev){var top=box.getBoundingClientRect().top;H=Math.max(120,Math.min(1200,Math.round(ev.clientY-top-30)));apply()});
+  drag(el("rsz"),function(ev){var bt=box.getBoundingClientRect().bottom;H=Math.max(100,Math.min(Math.round(window.innerHeight*0.75),Math.round(bt-ev.clientY-34)));apply()});
   drag(el("vsp"),function(ev){var b=box.getBoundingClientRect();R=Math.max(0.15,Math.min(0.85,(ev.clientX-b.left)/b.width));apply()});
-  el("rsz").ondblclick=function(){H=340;R=0.5;apply();keep()};
+  el("rsz").ondblclick=function(){H=Math.round(window.innerHeight*0.34);R=0.5;apply();keep()};
   apply();
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
