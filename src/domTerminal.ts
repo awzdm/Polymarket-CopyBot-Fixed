@@ -1,5 +1,5 @@
 /**
- * «Терминал Polymarket» v4: живой стакан + лента + пузыри сделок, как в TigerTrade / cScalp, но по рынкам Polymarket.
+ * «Терминал Polymarket» v5 (+ бумажная торговля, финрез, графики Chainlink/Binance): живой стакан + лента + пузыри сделок, как в TigerTrade / cScalp, но по рынкам Polymarket.
  * Отдельный сервер — НИЧЕГО не покупает и не трогает торгового бота.
  *
  * Запуск вместо бота (Railway → Settings → Deploy → Custom Start Command):   npx tsx src/domTerminal.ts
@@ -10,18 +10,14 @@
  *   DOM_TOKEN  — если задать, страница открывается только по ссылке  https://<домен>/?t=<DOM_TOKEN>
  *   DOM_MOCK=1 — тестовый режим с выдуманными данными (для проверки внешнего вида без Polymarket)
  *
- * Что нового в v4 — БУМАЖНАЯ торговля (только в браузере, реальных ордеров нет):
- *   • ЛКМ по биду — лимит на покупку; ЛКМ по аску — купить по рынку (идём по стакану).
- *   • ПКМ по аску — лимит на продажу (тейк по позиции); ПКМ по биду — продать по рынку.
- *   • Клик по своей заявке — снять её. Клавиша Д (KeyD) — закрыть позу по рынку и снять заявки.
- *   • Внизу стакана: позиция, средняя, нереализованный PnL (по лучшему биду) и реализованный PnL.
- *   • В конце окна поза рассчитывается: победивший токен = 100¢, проигравший = 0 (по Binance от открытия окна).
- *   • Центр теперь возвращают пробел или средняя кнопка мыши (двойной клик занят торговлей).
- *
- * Из v3:
- *   • Стакан живой: держим его в памяти по WebSocket Polymarket (book + price_change).
- *   • В браузер всё летит потоком (SSE) каждые 100 мс.
- *   • 60 fps, плавные объёмы и автоцентр, пузыри со скоростью ленты, профиль объёма по ценам.
+ * Что нового по сравнению с v1:
+ *   • Стакан теперь живой: держим его в памяти по WebSocket Polymarket (book + price_change), а не дёргаем REST раз в секунду.
+ *   • В браузер всё летит потоком (SSE) каждые 100 мс, а не опросом раз в секунду.
+ *   • Рисуем на 60 fps с плавной анимацией: объёмы в стакане съедаются плавно, лестница цен плавно едет за ценой (автоцентр).
+ *   • Пузыри летят со скоростью ленты (чем больше сделок в секунду — тем быстрее летят), размер = сколько акций съели.
+ *   • Сделки одной цены и стороны, прилетевшие подряд, склеиваются в один пузырь (так видно реальный объём, а не россыпь).
+ *   • Колонка профиля объёма по ценам (сколько куплено/продано на каждом уровне за окно).
+ *   • Колесо мыши — листать цены, пробел или двойной клик — вернуть центр.
  */
 import http from "node:http";
 import WebSocket from "ws";
@@ -338,6 +334,255 @@ function mockStep(): void {
   }
 }
 
+// ───────────────────────── Chainlink: цены, по которым Polymarket считает итог ─────────────────────────
+// 5-минутные up/down на Polymarket считаются по Chainlink (TWAP 60с). Откуда берём цены:
+//  1) PolyBolt  wss://ws-live-v2.polymarket.com/ws — нужны CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE
+//     (подойдут и POLY_API_KEY/SECRET/PASSPHRASE или POLYMARKET_API_KEY/SECRET/PASSPHRASE — те же, что у торгового бота)
+//  2) старый RTDS wss://ws-live-data.polymarket.com — без ключей, но Polymarket его отключает
+const BOLT_URL = "wss://ws-live-v2.polymarket.com/ws";
+const RTDS_URL = "wss://ws-live-data.polymarket.com";
+const PM_KEY = process.env.PM_API_KEY ?? process.env.POLY_API_KEY ?? process.env.POLYMARKET_API_KEY ?? process.env.CLOB_API_KEY ?? "";
+const PM_SECRET = process.env.PM_API_SECRET ?? process.env.POLY_API_SECRET ?? process.env.POLYMARKET_API_SECRET ?? process.env.CLOB_SECRET ?? process.env.CLOB_API_SECRET ?? "";
+const PM_PASS = process.env.PM_API_PASSPHRASE ?? process.env.POLY_API_PASSPHRASE ?? process.env.POLYMARKET_API_PASSPHRASE ?? process.env.CLOB_PASS_PHRASE ?? process.env.CLOB_API_PASSPHRASE ?? "";
+const CL_TF = 300_000; // свечи 5 минут
+const MOCK_BASE: Record<string, number> = { BTC: 50000, ETH: 3000, SOL: 150, XRP: 2.4, DOGE: 0.2 };
+const CLS = COINS.map((c) => ({ short: c.short, bolt: c.short.toLowerCase() + "usd", rtds: c.short.toLowerCase() + "/usd" }));
+const BOLT_MAP = new Map(CLS.map((c) => [c.bolt, c.short] as [string, string]));
+const RTDS_MAP = new Map(CLS.map((c) => [c.rtds, c.short] as [string, string]));
+
+interface Cndl { t: number; o: number; h: number; l: number; c: number }
+interface ClSt { candles: Cndl[]; ticks: Array<[number, number]>; tw: Array<[number, number]>; twRealAt: number; px: number | null; ts: number; at: number; ver: number }
+const clSt = new Map<string, ClSt>();
+function clS(short: string): ClSt {
+  let s = clSt.get(short);
+  if (!s) { s = { candles: [], ticks: [], tw: [], twRealAt: 0, px: null, ts: 0, at: 0, ver: 0 }; clSt.set(short, s); }
+  return s;
+}
+let clMode = MOCK ? "mock" : "";
+let clOpen = false, clTickAt = 0, clErr = "", clForceRtds = false;
+let clSock: WebSocket | null = null, clPing: NodeJS.Timeout | null = null, clRetry: NodeJS.Timeout | null = null;
+
+function pushTw(s: ClSt, t: number, v: number): void {
+  const lt = s.tw[s.tw.length - 1];
+  if (lt && t <= lt[0]) return;
+  s.tw.push([t, v]);
+  while (s.tw.length > 2000) s.tw.shift();
+}
+/** Свой TWAP по тикам (если настоящий поток TWAP недоступен): среднее по времени за последние 60с. */
+function localTwap(s: ClSt, now: number): number | null {
+  const t0 = now - 60_000;
+  let area = 0, cov = 0;
+  for (let i = 0; i < s.ticks.length; i++) {
+    const a = Math.max(s.ticks[i][0], t0);
+    const b = i + 1 < s.ticks.length ? s.ticks[i + 1][0] : now;
+    if (b > a) { area += s.ticks[i][1] * (b - a); cov += b - a; }
+  }
+  return cov > 0 ? area / cov : null;
+}
+function clTick(short: string, px: number, tms: number): void {
+  if (!(px > 0)) return;
+  if (!(tms > 1e11)) tms = Date.now();
+  const s = clS(short);
+  const bt = Math.floor(tms / CL_TF) * CL_TF;
+  const a = s.candles;
+  const last = a[a.length - 1];
+  if (!last || bt > last.t) { a.push({ t: bt, o: px, h: px, l: px, c: px }); if (a.length > 900) a.shift(); }
+  else if (bt === last.t) { if (px > last.h) last.h = px; if (px < last.l) last.l = px; last.c = px; }
+  else {
+    for (let i = a.length - 2; i >= 0; i--) {
+      if (a[i].t === bt) { if (px > a[i].h) a[i].h = px; if (px < a[i].l) a[i].l = px; break; }
+      if (a[i].t < bt) break;
+    }
+    return;
+  }
+  const lt = s.ticks[s.ticks.length - 1];
+  if (!lt || tms >= lt[0]) s.ticks.push([tms, px]);
+  while (s.ticks.length > 2 && s.ticks[0][0] < tms - 90_000) s.ticks.shift();
+  s.px = px; s.ts = tms; s.at = Date.now(); clTickAt = s.at; clErr = "";
+  if (Date.now() - s.twRealAt > 5000) {
+    const tw = localTwap(s, tms);
+    if (tw !== null) pushTw(s, tms, tw);
+  }
+  s.ver++;
+}
+function clTw(short: string, v: number, tms: number): void {
+  if (!(v > 0)) return;
+  if (v > 1e15) v /= 1e18; // старый формат TWAP: целое с 18 знаками
+  if (!(tms > 1e11)) tms = Date.now();
+  const s = clS(short);
+  s.twRealAt = Date.now();
+  pushTw(s, tms, v);
+  s.ver++;
+}
+let pmAt = 0, cbAt = 0, cbSock: WebSocket | null = null;
+const CB_MAP = new Map(COINS.map((c) => [c.short + "-USD", c.short] as [string, string]));
+function clTickPm(short: string, px: number, tms: number): void { pmAt = Date.now(); clTick(short, px, tms); }
+/** Запасной источник цен: если Polymarket не отдаёт Chainlink (нужны API-ключи / поток отключён), берём Coinbase USD — он очень близок к Chainlink. */
+function connectCb(): void {
+  if (MOCK) return;
+  const sock = new WebSocket("wss://ws-feed.exchange.coinbase.com");
+  cbSock = sock;
+  let ping: NodeJS.Timeout | null = null;
+  sock.on("open", () => {
+    sock.send(JSON.stringify({ type: "subscribe", product_ids: [...CB_MAP.keys()], channels: ["ticker"] }));
+    console.log("[dom] Coinbase (запасная цена для графика): подключено");
+  });
+  sock.on("message", (d) => {
+    try {
+      const j = JSON.parse(d.toString());
+      if (j.type !== "ticker") return;
+      const short = CB_MAP.get(String(j.product_id));
+      if (!short) return;
+      cbAt = Date.now();
+      if (Date.now() - pmAt < 10_000) return; // Polymarket жив — он главнее
+      clTick(short, Number(j.price), Date.parse(j.time));
+    } catch { /* */ }
+  });
+  const retry = (): void => { if (ping) clearInterval(ping); if (cbSock === sock) setTimeout(connectCb, 3000); };
+  ping = setInterval(() => { if (Date.now() - cbAt > 30_000) { try { sock.close(); } catch { /* */ } } }, 10_000);
+  sock.on("close", retry);
+  sock.on("error", () => { try { sock.close(); } catch { /* */ } });
+}
+function feedPts(short: string, p: any, fn: (s: string, v: number, t: number) => void): void {
+  if (Array.isArray(p.data)) {
+    const d = [...p.data].sort((x: any, y: any) => Number(x.timestamp) - Number(y.timestamp));
+    for (const x of d) fn(short, Number(x.full_accuracy_value ?? x.value), Number(x.timestamp));
+  } else {
+    fn(short, Number(p.full_accuracy_value ?? p.value ?? p.price), Number(p.timestamp));
+  }
+}
+function handleCl(raw: string, sock: WebSocket, bolt: boolean): void {
+  if (!raw || raw === "PONG") return;
+  let j: any;
+  try { j = JSON.parse(raw); } catch { return; }
+  for (const m of Array.isArray(j) ? j : [j]) {
+    if (bolt) {
+      if (m.op === "authed") {
+        sock.send(JSON.stringify({
+          op: "subscribe", rid: "s1",
+          subscriptions: CLS.flatMap((c) => [
+            { channel: "price.crypto", filter: { symbol: c.bolt } },
+            { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60 } },
+          ]),
+        }));
+        continue;
+      }
+      if (m.op === "error") {
+        clErr = `PolyBolt: ${m.code}${m.channel ? " (" + m.channel + ")" : ""}`;
+        if (m.code === "auth_invalid" || m.code === "auth_required") { clForceRtds = true; try { sock.close(); } catch { /* */ } }
+        continue;
+      }
+      if (m.op) continue;
+      const p = m.payload;
+      if (!p || Array.isArray(p)) continue;
+      const short = BOLT_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.channel === "price.crypto") feedPts(short, p, clTickPm);
+      else if (m.channel === "price.crypto.twap") feedPts(short, p, clTw);
+    } else {
+      const p = m.payload;
+      if (!p) continue;
+      const short = RTDS_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.topic === "crypto_prices_chainlink") feedPts(short, p, clTickPm);
+      else if (m.topic === "crypto_prices_twap_sixty") feedPts(short, p, clTw);
+    }
+  }
+}
+function connectCl(): void {
+  if (MOCK) return;
+  if (clRetry) { clearTimeout(clRetry); clRetry = null; }
+  const haveKeys = !!(PM_KEY && PM_SECRET && PM_PASS);
+  const bolt = haveKeys && !clForceRtds;
+  clMode = bolt ? "polybolt" : "rtds";
+  const sock = new WebSocket(bolt ? BOLT_URL : RTDS_URL);
+  clSock = sock;
+  sock.on("open", () => {
+    clOpen = true;
+    if (bolt) {
+      sock.send(JSON.stringify({ op: "auth", rid: "a1", auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS } }));
+    } else {
+      sock.send(JSON.stringify({
+        action: "subscribe",
+        subscriptions: CLS.flatMap((c) => [
+          { topic: "crypto_prices_chainlink", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+          { topic: "crypto_prices_twap_sixty", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+        ]),
+      }));
+      clPing = setInterval(() => { try { sock.send("PING"); } catch { /* */ } }, 5000);
+    }
+    console.log(`[dom] Chainlink: подключено (${clMode})`);
+  });
+  sock.on("message", (d) => { try { handleCl(d.toString(), sock, bolt); } catch { /* */ } });
+  const retry = (): void => {
+    clOpen = false;
+    if (clPing) clearInterval(clPing);
+    if (clSock !== sock) return;
+    if (!clTickAt || Date.now() - clTickAt > 15_000) {
+      if (!clErr) clErr = bolt ? "PolyBolt не отдаёт цены" : (haveKeys ? "RTDS не отвечает" : "RTDS не отдаёт цены (Polymarket его отключает). Задай CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE");
+      if (!bolt && haveKeys) clForceRtds = false; // пробуем снова PolyBolt
+    }
+    clRetry = setTimeout(connectCl, 2500);
+  };
+  sock.on("close", retry);
+  sock.on("error", () => { try { sock.close(); } catch { /* */ } });
+}
+// если поток завис (подключен, но тишина) — переподключаемся
+setInterval(() => {
+  if (!MOCK && clOpen && clTickAt && Date.now() - clTickAt > 20_000) { try { clSock?.close(); } catch { /* */ } }
+}, 5000);
+
+function clStatus(short: string): any {
+  const s = clS(short);
+  const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
+  const viaCb = !MOCK && Date.now() - pmAt > 10_000 && Date.now() - cbAt < 10_000;
+  return { mode: viaCb ? "Coinbase USD (замена Chainlink)" : (clMode || "—"), ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000 };
+}
+
+function mockCl(): void {
+  const now = Date.now();
+  for (const c of COINS) {
+    const s = clS(c.short);
+    const base = MOCK_BASE[c.short] ?? 100;
+    if (s.candles.length === 0) {
+      let q = base;
+      const t0 = Math.floor(now / CL_TF) * CL_TF;
+      for (let i = 90; i >= 1; i--) {
+        const o = q, cc = o * (1 + (Math.random() - 0.5) * 0.004);
+        s.candles.push({ t: t0 - i * CL_TF, o, h: Math.max(o, cc) * (1 + Math.random() * 0.0015), l: Math.min(o, cc) * (1 - Math.random() * 0.0015), c: cc });
+        q = cc;
+      }
+      s.px = q;
+    }
+    clTick(c.short, (s.px ?? base) * (1 + (Math.random() - 0.5) * 0.0005), now);
+  }
+}
+
+interface PxClient { res: http.ServerResponse; short: string; ver: number; twT: number; lastSt: number }
+const pxClients = new Set<PxClient>();
+// каждые 40 мс отдаём всем открытым графикам то, что изменилось (свеча, цена, новые точки TWAP)
+setInterval(() => {
+  const now = Date.now();
+  for (const c of pxClients) {
+    try {
+      const s = clS(c.short);
+      const msg: any = {};
+      let any = false;
+      if (s.ver !== c.ver) {
+        c.ver = s.ver; any = true;
+        msg.cur = s.candles[s.candles.length - 1];
+        msg.prev = s.candles.length > 1 ? s.candles[s.candles.length - 2] : null;
+        msg.px = s.px; msg.ts = s.ts;
+        const nt: Array<[number, number]> = [];
+        for (let i = s.tw.length - 1; i >= 0 && s.tw[i][0] > c.twT; i--) nt.unshift(s.tw[i]);
+        if (nt.length) { msg.tw = nt; c.twT = nt[nt.length - 1][0]; }
+      }
+      if (now - c.lastSt > 1000) { c.lastSt = now; msg.st = clStatus(c.short); any = true; }
+      if (any) c.res.write("data: " + JSON.stringify(msg) + "\n\n");
+    } catch { pxClients.delete(c); }
+  }
+}, 40);
+
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
 
@@ -412,28 +657,23 @@ const PAGE = String.raw`<!doctype html>
 :root{--bg:#0b1016;--panel:#10161d;--line:#1d2733;--tx:#d6dde6;--mut:#6f7c8b;--y:#e0b341;--acc:#3f8fe8;--buy:rgb(74,150,220);--sell:rgb(226,70,80);--upc:#24c87d;--dnc:#e0a13a;--pos:#24c87d;--neg:#f05064}
 :root.light{--bg:#eef1f5;--panel:#fff;--line:#d9e0e8;--tx:#1b2430;--mut:#7a8794;--y:#a87800;--acc:#1a6fd0;--upc:#0d8a52;--dnc:#b87a10;--pos:#0d8a52;--neg:#c0283f}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--tx);font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-body{padding:4px 6px}
-body.full{overflow:hidden}
-body.full .top,body.full .head,body.full .tape,body.full .note{display:none!important}
-body.full .grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important}
-.note{display:none}body.help .note{display:block}
-.top{display:flex;flex-wrap:wrap;gap:3px 5px;align-items:center;margin-bottom:3px}
-.btn{background:var(--panel);border:1px solid var(--line);color:var(--tx);padding:2px 7px;border-radius:5px;cursor:pointer;font:inherit}
+body{padding:8px 12px}
+.top{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin-bottom:6px}
+.btn{background:var(--panel);border:1px solid var(--line);color:var(--tx);padding:4px 9px;border-radius:5px;cursor:pointer;font:inherit}
 .btn.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .sp{flex:1}.mut{color:var(--mut)}.upl{color:var(--upc)}.dnl{color:var(--dnc)}.pos{color:var(--pos)}.neg{color:var(--neg)}
-.head{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;margin-bottom:3px;padding:2px 8px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
-.head b{font-size:12px}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 260px;gap:5px;align-items:start}
-@media (max-width:1150px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.tape{grid-column:1 / -1}}
+.head{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.head b{font-size:14px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
 @media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.box h3{margin:0;padding:2px 8px;font-size:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
-canvas{display:block;width:100%;cursor:crosshair}
-.tapebox{height:calc(100vh - 84px);min-height:240px;overflow:auto}
+.box h3{margin:0;padding:5px 10px;font-size:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+canvas{display:block;width:100%}
+.tapebox{height:calc(100vh - 150px);min-height:300px;overflow:auto}
 .tr{position:relative;display:flex;gap:6px;align-items:center;padding:2px 8px;border-bottom:1px solid var(--line);overflow:hidden}
 .tr>span{position:relative;z-index:1}
 .tr .bar{position:absolute;left:0;top:0;bottom:0;z-index:0}
-.tr .t{color:var(--mut);width:58px}.tr .px{width:34px;text-align:right}.tr .sz{width:62px;text-align:right}.tr .usd{width:50px;text-align:right}
+.tr .t{color:var(--mut);width:58px}.tr .px{width:46px;text-align:right}.tr .sz{width:62px;text-align:right}.tr .usd{width:58px;text-align:right}
 .tr small{color:var(--mut);margin-left:3px;font-size:10px}
 .chip{display:inline-block;border-radius:8px;font-size:10px;width:38px;text-align:center}
 .chip.Up{background:rgba(36,200,125,.18);color:var(--upc)}.chip.Down{background:rgba(224,161,58,.2);color:var(--dnc)}
@@ -441,6 +681,26 @@ canvas{display:block;width:100%;cursor:crosshair}
 .big1{box-shadow:inset 3px 0 0 var(--y)}.big2{box-shadow:inset 4px 0 0 #b53df0;font-weight:700}
 .note{padding:6px 10px;color:var(--mut);font-size:11px}
 .seg{display:inline-flex;gap:4px;align-items:center}
+.btn.sm{padding:2px 7px;font-size:11px}
+.foot{border-top:1px solid var(--line);padding:5px 8px;font-size:11px;min-height:76px}
+.frow{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:2px 0}
+.foot input{width:64px;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:2px 5px;font:inherit}
+.chp{cursor:pointer;border:1px solid var(--line);border-radius:4px;padding:1px 7px;background:var(--bg)}
+.chp.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(15,20,25,.94);color:#fff;border:1px solid #3a4756;border-radius:8px;padding:7px 14px;z-index:9;opacity:0;pointer-events:none;transition:opacity .15s}
+.toast.show{opacity:1}
+canvas{user-select:none;-webkit-user-select:none}
+.tabs{display:inline-flex;gap:4px}
+.fin{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.finbig{font-size:16px}
+.info{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.info>div{flex:1 1 auto;margin:0!important;padding:4px 10px!important}
+#help{display:none;position:fixed;left:12px;right:12px;bottom:12px;max-height:55vh;overflow:auto;z-index:8;background:var(--panel);border:1px solid var(--acc);border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.5)}#help.show{display:block}
+.charts{margin-top:0!important}
+.charts{display:grid;grid-template-columns:minmax(0,var(--cwa,1fr)) 8px minmax(0,var(--cwb,1fr));margin-top:8px}
+.charts canvas{height:var(--chh,340px)}
+.vsp{cursor:col-resize;position:relative}.vsp:hover,.vsp.drag{background:var(--acc);opacity:.5}
+.rsz{height:10px;margin:3px 0 3px;cursor:row-resize;border-radius:4px;position:relative}.rsz:after{content:'';position:absolute;left:50%;top:3px;width:60px;height:3px;margin-left:-30px;border-radius:2px;background:var(--line)}.rsz:hover:after,.rsz.drag:after{background:var(--acc)}
+@media (max-width:900px){.charts{grid-template-columns:minmax(0,1fr)}.vsp{display:none}}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -451,24 +711,31 @@ canvas{display:block;width:100%;cursor:crosshair}
   <button class="btn" id="bDens">плотность ×4</button>
   <span class="seg"><button class="btn" id="bMinus">−</button><button class="btn" id="bPlus">+</button><span class="mut">шарики</span></span>
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
-  <span class="seg"><span class="mut">лот</span><input id="lot" type="number" min="1" step="1" value="10" class="btn" style="width:64px"><span class="mut">шт</span></span>
-  <span class="mut" id="paperTot"></span>
+  <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bFull" title="Только стаканы на весь экран. Выход: F или Esc">⛶ стакан (F)</button><button class="btn" id="bHelp">?</button><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v7</b><button class="btn" id="theme">☾/☀</button>
 </div>
-<div class="head" id="head">Загрузка…</div>
+<div class="info"><div class="fin" id="fin"><span class="mut">ФИНРЕЗ (бумага)</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
+<div class="head" id="head">Загрузка…</div></div>
 <div class="grid">
-  <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas></div>
-  <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas></div>
-  <div class="box tape"><h3><span>Лента сделок</span><span class="mut" id="tapesum"></span></h3><div class="tapebox" id="tape"></div></div>
+  <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas><div class="foot"><div class="frow" id="chUp"></div><div class="frow" id="posUp"></div><div class="frow"><button class="btn sm" id="exitUp">Выйти (Д)</button><button class="btn sm" id="cancelUp">Снять лимитки (пробел)</button><span class="mut" id="hintUp"></span></div></div></div>
+  <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas><div class="foot"><div class="frow" id="chDown"></div><div class="frow" id="posDown"></div><div class="frow"><button class="btn sm" id="exitDown">Выйти (Д)</button><button class="btn sm" id="cancelDown">Снять лимитки (пробел)</button><span class="mut" id="hintDown"></span></div></div></div>
+  <div hidden><span id="tabT"></span><span id="tabJ"></span><span id="tapesum"></span><div id="tape"></div></div>
 </div>
-<div class="note">Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, пробел или средняя кнопка мыши — вернуть центр.<br><b>Бумажная торговля:</b> ЛКМ по биду — лимит на покупку, ЛКМ по аску — купить по рынку; ПКМ по аску — лимит на продажу (тейк по позиции), ПКМ по биду — продать по рынку. Клик по своей заявке — снять. Д — закрыть позу и снять заявки. Реальных ордеров нет.</div>
+<div class="rsz" id="rsz" title="тяни вверх/вниз — граница между стаканами и графиками"></div>
+<div class="charts" id="charts">
+  <div class="box"><h3><span id="clT">Chainlink</span><span><span id="clS" class="mut"></span> <button class="btn sm" id="rsCl" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cCl"></canvas></div>
+  <div class="vsp" id="vsp" title="тяни — меняй ширину графиков"></div>
+  <div class="box"><h3><span id="bnT">Binance</span><span><span id="bnS" class="mut"></span> <button class="btn sm" id="rsBn" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cBn"></canvas></div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Полоска между стаканами и графиками — высота графиков, перегородка между графиками — ширина. Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
-var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=13,pal="tiger",showProf=true,dmult=4,full=false;
-var PRW=62,VOLW=118,PROWF=64,DMULTS=[2.5,4,6,10];
+var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
+var PRW=62,VOLW=118,PROWF=64,OW=72,DMULTS=[2.5,4,6,10];
 var qs=new URLSearchParams(location.search),tk=qs.get("t")||"";
-try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light");if(sv.mode)mode=sv.mode;if(sv.bscale)bscale=sv.bscale;if(sv.pal)pal=sv.pal;if(sv.rowh)RH=sv.rowh;if(sv.prof===false)showProf=false;if(sv.dmult)dmult=sv.dmult;if(sv.full)full=true}catch(e){}
+try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light");if(sv.mode)mode=sv.mode;if(sv.bscale)bscale=sv.bscale;if(sv.pal)pal=sv.pal;if(sv.rowh)RH=sv.rowh;if(sv.prof===false)showProf=false;if(sv.dmult)dmult=sv.dmult;if(sv.zone)zoneA=sv.zone}catch(e){}
 
 var PC={};
 function palette(){
@@ -486,13 +753,13 @@ function palette(){
     C.askBand="#f2c4c4";C.askBest="#e58f8f";C.bidBand=tg?"#c4d6ea":"#bfe7d2";C.bidBest=tg?"#8fb4da":"#8ed2b0";C.spr="#f1f3f6";
     C.lab="27,36,48";C.ltBg="#555c63";C.ltTx="#ffffff";C.sp="#a87800";
   }
-  C.bar="#b9692a";C.bar1="#ff9a2e";C.bar2="#b53df0";
+  C.bar="#b9692a";C.bar1="#ff9a2e";C.bar2="#b53df0";C.cyan="#19d3e6";C.rose="#ff9db0";C.hov=light?"rgba(0,0,0,.08)":"rgba(255,255,255,.10)";
   C.pbuy="rgba("+C.buy+",.6)";C.psell="rgba("+C.sell+",.6)";
   PC[key]=C;return C;
 }
 function applyPal(){var C=palette(),r=document.documentElement.style;r.setProperty("--buy","rgb("+C.buy+")");r.setProperty("--sell","rgb("+C.sell+")")}
 
-function mkView(id){return{c:document.getElementById(id),have:false,cen:50,tgt:50,bb:0,ba:100,bid:{},ask:{},dbid:{},dask:{},maxS:30,maxP:10,med:1,t1:60,t2:132,dsince:{},H:400}}
+function mkView(id){return{c:document.getElementById(id),have:false,cen:50,tgt:50,bb:0,ba:100,bid:{},ask:{},dbid:{},dask:{},maxS:30,maxP:10,med:1,t1:60,t2:132,dsince:{}}}
 var V={Up:mkView("cUp"),Down:mkView("cDn")};
 var B,PR,FL,LT,tape,arr,M=null,BIN=null,FEED=null,skew=0,P=0,spd=60,rateG=0,tapeDirty=false;
 function clearAll(){
@@ -504,7 +771,7 @@ clearAll();
 function esc(s){return String(s).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c]})}
 function el(id){return document.getElementById(id)}
 function pad(n){return String(n).padStart(2,"0")}
-function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,full:full,light:document.documentElement.classList.contains("light")}))}catch(e){}}
+function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,zone:zoneA,light:document.documentElement.classList.contains("light")}))}catch(e){}}
 function btn(label,on,fn){var b=document.createElement("button");b.className="btn"+(on?" on":"");b.textContent=label;b.onclick=fn;return b}
 function fmt(n,d){return Number(n).toFixed(d)}
 function k(n){n=Number(n);return n>=1000?(n/1000).toFixed(1)+"K":n.toFixed(n<10?1:0)}
@@ -513,7 +780,7 @@ function rrect(ctx,x,y,w,h,r){ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.a
 function ageTxt(ms){var s=Math.max(0,Math.round(ms/1000));return s<60?s+"с":Math.floor(s/60)+":"+pad(s%60)}
 
 function drawBtns(){
-  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;save();drawBtns();connect()}))});
+  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;save();drawBtns();connect();connectCl();connectBn()}))});
   var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;save();drawBtns();connect()}))});
   updBtns();
 }
@@ -524,6 +791,8 @@ function updBtns(){
   el("bProf").className="btn"+(showProf?" on":"");el("bProf").textContent="кластеры: "+(showProf?"вкл":"выкл");
   el("bDens").textContent="плотность ×"+dmult;
 }
+function booksH(){var cv=el("cUp"),ft=cv.parentNode.querySelector(".foot"),top=cv.getBoundingClientRect().top+window.scrollY,below=el("charts").offsetHeight+el("rsz").offsetHeight+14;return Math.max(200,Math.floor(window.innerHeight-top-(ft?ft.offsetHeight:80)-below-4))}
+el("bHelp").onclick=function(){el("help").classList.toggle("show")};
 function recenter(){auto=true;["Up","Down"].forEach(function(t){var v=V[t];if(v.have)v.tgt=(v.bb+v.ba)/2});updBtns()}
 el("theme").onclick=function(){document.documentElement.classList.toggle("light");applyPal();save();tapeDirty=true};
 el("bAuto").onclick=function(){if(auto){auto=false;updBtns()}else recenter()};
@@ -533,26 +802,179 @@ el("bProf").onclick=function(){showProf=!showProf;save();updBtns()};
 el("bDens").onclick=function(){var i=DMULTS.indexOf(dmult);dmult=DMULTS[(i+1)%DMULTS.length];["Up","Down"].forEach(function(t){dens(V[t])});save();updBtns()};
 el("bPlus").onclick=function(){bscale=Math.min(3,bscale*1.2);save()};
 el("bMinus").onclick=function(){bscale=Math.max(0.4,bscale/1.2);save()};
-el("bRp").onclick=function(){RH=Math.min(28,RH+1);save()};
-el("bRm").onclick=function(){RH=Math.max(8,RH-1);save()};
-function setFull(x){full=x;document.body.classList.toggle("full",full);el("bFull").className="btn"+(full?" on":"");save()}
-el("bFull").onclick=function(){setFull(!full)};
-el("bHelp").onclick=function(){document.body.classList.toggle("help")};
-setFull(full);
-document.addEventListener("keydown",function(e){
-  if(e.target&&e.target.tagName==="INPUT")return;
-  if(e.code==="Space"){e.preventDefault();recenter()}
-  else if(e.code==="KeyD"){e.preventDefault();pclose()}
-  else if(e.code==="KeyF"){e.preventDefault();setFull(!full)}
-  else if(e.code==="Escape"&&full){setFull(false)} // Д в русской раскладке — та же клавиша
-});
+el("bRp").onclick=function(){RH=Math.min(28,RH+2);save()};
+el("bRm").onclick=function(){RH=Math.max(10,RH-2);save()};
+el("bZp").onclick=function(){zoneA=Math.min(0.9,zoneA*1.25);save()};
+el("bZm").onclick=function(){zoneA=Math.max(0.08,zoneA/1.25);save()};
 ["Up","Down"].forEach(function(t){
   var c=V[t].c;
   c.addEventListener("wheel",function(e){e.preventDefault();auto=false;var d=e.deltaY>0?-2:2;["Up","Down"].forEach(function(x){V[x].cen+=d;V[x].tgt=V[x].cen});updBtns()},{passive:false});
-  c.addEventListener("auxclick",function(e){if(e.button===1){e.preventDefault();recenter()}});
-  c.addEventListener("mousedown",function(e){if(e.button===1){e.preventDefault();return}if(e.button!==0&&e.button!==2)return;e.preventDefault();pclick(t,e)});
+  c.addEventListener("dblclick",function(e){if(e.offsetX<V[t].vx0)recenter()});
   c.addEventListener("contextmenu",function(e){e.preventDefault()});
+  c.addEventListener("mousedown",function(e){e.preventDefault();onClickBook(t,e)});
+  c.addEventListener("mousemove",function(e){var vv=V[t];HOV=t;vv.hq=Math.max(1,Math.min(99,Math.round(vv.cen+(vv.Hc/2-e.offsetY)/RH)));vv.hx=e.offsetX});
+  c.addEventListener("mouseleave",function(){if(HOV===t)HOV=null;V[t].hq=null});
 });
+
+// ───── бумажная торговля ─────
+var PAPER={size:50,real:0,nid:1,log:[],keys:{}},HOV=null,tabJ=false,jDirty=true;
+try{var pj=JSON.parse(localStorage.getItem("paperV1")||"null");if(pj&&pj.keys){PAPER=pj;PAPER.log=PAPER.log||[];PAPER.size=PAPER.size||50;PAPER.real=PAPER.real||0;PAPER.nid=PAPER.nid||1}}catch(e){}
+function psave(){try{localStorage.setItem("paperV1",JSON.stringify(PAPER))}catch(e){}}
+function ensureS(){
+  var kk=coin+"|"+win,S=PAPER.keys[kk];
+  if(!S)S=PAPER.keys[kk]={slug:"",pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}};
+  if(!S.mid)S.mid={Up:50,Down:50};if(!S.rl)S.rl={Up:0,Down:0};if(!S.orders)S.orders=[];
+  return S;
+}
+function PS(){return PAPER.keys[coin+"|"+win]||null}
+function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
+var toastT=null;
+function toast(msg){var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},2400)}
+
+// сделка: обновляем позицию (средняя цена, реализованный результат)
+function applyFill(S,tok,side,p,n,kind){
+  var ps=S.pos[tok],sign=side==="BUY"?1:-1,real=0;
+  if(ps.n===0||(ps.n>0)===(sign>0)){var tot=Math.abs(ps.n)+n;ps.avg=(ps.avg*Math.abs(ps.n)+p*n)/tot;ps.n+=sign*n}
+  else{
+    var cl=Math.min(n,Math.abs(ps.n));
+    real=cl*(ps.n>0?(p-ps.avg):(ps.avg-p))/100;
+    ps.n+=sign*cl;var rest=n-cl;
+    if(Math.abs(ps.n)<1e-9){ps.n=0;ps.avg=0}
+    if(rest>1e-9){ps.n=sign*rest;ps.avg=p}
+  }
+  S.rl[tok]+=real;PAPER.real+=real;
+  PAPER.log.unshift({t:Date.now(),tok:tok,side:side,px:p,sz:n,real:real,kind:kind});
+  if(PAPER.log.length>300)PAPER.log.length=300;
+  jDirty=true;psave();
+}
+// рыночный ордер: «едим» стакан по уровням, цена — средняя с проскальзыванием
+function mktOrder(tok,side,n){
+  var S=PS(),v=V[tok];if(!S||!v.have||!M)return 0;
+  var rem=n,got=0,cost=0,q,s,f;
+  if(side==="BUY"){for(q=v.ba;q<=99&&rem>0;q++){s=v.ask[q]||0;if(s<=0)continue;f=Math.min(rem,s);got+=f;cost+=f*q;rem-=f}}
+  else{for(q=v.bb;q>=1&&rem>0;q--){s=v.bid[q]||0;if(s<=0)continue;f=Math.min(rem,s);got+=f;cost+=f*q;rem-=f}}
+  if(got<=0){toast("Нет ликвидности");return 0}
+  var avg=cost/got;
+  applyFill(S,tok,side,avg,got,"рынок");
+  FL[tok][Math.round(avg)]={t:Date.now(),side:side,sz:got};
+  toast((side==="BUY"?"Куплено ":"Продано ")+tok+" "+Math.round(got)+" @ "+avg.toFixed(1)+"¢"+(rem>0?" (не хватило ликвидности: "+Math.round(rem)+")":""));
+  return got;
+}
+// лимитка: встаёт в очередь за теми, кто уже стоит на уровне
+function placeLimit(tok,side,q,n){
+  var S=PS(),v=V[tok];if(!S||!v.have||!M)return;
+  var lvl=side==="BUY"?(v.bid[q]||0):(v.ask[q]||0);
+  var ahead=(side==="BUY"?q<=v.bb:q>=v.ba)?lvl:0,ex=null,i;
+  for(i=0;i<S.orders.length;i++){var o=S.orders[i];if(o.tok===tok&&o.side===side&&o.q===q){ex=o;break}}
+  if(ex){ex.rem+=n;ex.sz+=n}else S.orders.push({id:PAPER.nid++,tok:tok,side:side,q:q,sz:n,rem:n,ahead:ahead});
+  psave();
+  toast("Лимитка "+(side==="BUY"?"на покупку ":"на продажу ")+tok+" "+n+" @ "+q+"¢"+(ahead>0?" · перед тобой "+k(ahead):""));
+}
+function hasOrder(S,tok,q){for(var i=0;i<S.orders.length;i++)if(S.orders[i].tok===tok&&S.orders[i].q===q)return true;return false}
+function cancelAt(tok,q){var S=PS(),b=S.orders.length;S.orders=S.orders.filter(function(o){return !(o.tok===tok&&o.q===q)});if(S.orders.length<b){psave();toast("Лимитка снята")}}
+function cancelTok(toks){var S=PS();if(!S)return;var b=S.orders.length;S.orders=S.orders.filter(function(o){return toks.indexOf(o.tok)<0});psave();toast(b-S.orders.length>0?"Снято лимиток: "+(b-S.orders.length):"Лимиток нет")}
+function exitPos(toks){
+  var S=PS();if(!S)return;var any=false;
+  toks.forEach(function(t){
+    S.orders=S.orders.filter(function(o){return o.tok!==t});
+    var p=S.pos[t];
+    if(p.n!==0){any=true;mktOrder(t,p.n>0?"SELL":"BUY",Math.abs(p.n))}
+  });
+  psave();if(!any)toast("Позиции нет");
+}
+// лимитки исполняются по реальной ленте: сделка прошла через цену — исполнились; на нашей цене — сначала съедают очередь перед нами
+function paperOnTrade(tok,side,q,sz){
+  var S=PS();if(!S||!S.orders.length)return;
+  for(var i=0;i<S.orders.length;i++){
+    var o=S.orders[i];if(o.tok!==tok)continue;
+    var hit=0;
+    if(o.side==="BUY"&&side==="SELL"){if(q<o.q)hit=2;else if(q===o.q)hit=1}
+    else if(o.side==="SELL"&&side==="BUY"){if(q>o.q)hit=2;else if(q===o.q)hit=1}
+    if(!hit)continue;
+    var fill;
+    if(hit===2){fill=o.rem;o.ahead=0}
+    else{var x=sz;if(o.ahead>0){var d=Math.min(o.ahead,x);o.ahead-=d;x-=d}fill=Math.min(o.rem,x)}
+    if(fill>0){
+      o.rem-=fill;applyFill(S,tok,o.side,o.q,fill,"лимит");
+      FL[tok][o.q]={t:Date.now(),side:o.side,sz:fill};
+      toast("Исполнено: "+(o.side==="BUY"?"куплено ":"продано ")+tok+" "+Math.round(fill)+" @ "+o.q+"¢");
+    }
+  }
+  S.orders=S.orders.filter(function(o){return o.rem>0.0001});
+  psave();
+}
+// окно закрылось: позиции рассчитываются по итогу (Binance: цена в конце окна против цены на открытии)
+function paperSettle(S){
+  var upWins=null;
+  if(S.lastBin&&S.lastBin.px&&S.lastBin.open)upWins=S.lastBin.px>=S.lastBin.open;
+  var did=false;
+  ["Up","Down"].forEach(function(t){
+    var p=S.pos[t];
+    if(p.n!==0){did=true;var px=upWins===null?S.mid[t]:((t==="Up")===upWins?100:0);applyFill(S,t,p.n>0?"SELL":"BUY",px,Math.abs(p.n),"расчёт")}
+  });
+  S.orders=[];S.rl={Up:0,Down:0};psave();
+  if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
+}
+function onClickBook(tok,e){
+  var v=V[tok],S=PS();if(!v.have||!S||!M)return;
+  var x=e.offsetX,y=e.offsetY;if(x<v.vx0)return;
+  var q=Math.max(1,Math.min(99,Math.round(v.cen+(v.Hc/2-y)/RH))),n=PAPER.size;
+  if(e.button===1){cancelAt(tok,q);return}
+  if(x>=v.ox&&hasOrder(S,tok,q)){cancelAt(tok,q);return}
+  if(e.button===0){if(q>=v.ba)mktOrder(tok,"BUY",n);else placeLimit(tok,"BUY",q,n)}
+  else if(e.button===2){if(q<=v.bb)mktOrder(tok,"SELL",n);else placeLimit(tok,"SELL",q,n)}
+}
+// подвал под стаканом: объём, поза, результат
+function setSize(n){n=Math.round(Number(n)||0);if(n<1)return;PAPER.size=n;syncSize();psave()}
+function syncSize(){["Up","Down"].forEach(function(t){var inp=el("sz"+t);if(document.activeElement!==inp)inp.value=PAPER.size;var cs=el("ch"+t).querySelectorAll(".chp");for(var i=0;i<cs.length;i++)cs[i].className="chp"+(Number(cs[i].getAttribute("data-n"))===PAPER.size?" on":"")})}
+function buildFoot(){
+  ["Up","Down"].forEach(function(t){
+    var h='<span class="mut">Объём</span>';
+    [10,25,50,100,250,500].forEach(function(n){h+='<span class="chp" data-n="'+n+'">'+n+'</span>'});
+    h+='<input type="number" min="1" step="1" id="sz'+t+'"><span class="mut">шт</span>';
+    el("ch"+t).innerHTML=h;
+    el("ch"+t).addEventListener("click",function(e){var n=e.target.getAttribute&&e.target.getAttribute("data-n");if(n)setSize(n)});
+    el("sz"+t).addEventListener("input",function(){setSize(this.value)});
+    el("exit"+t).onclick=function(){exitPos([t])};
+    el("cancel"+t).onclick=function(){cancelTok([t])};
+  });
+  syncSize();
+}
+function footUI(){
+  var S=PS();if(!S)return;
+  ["Up","Down"].forEach(function(t){
+    var p=S.pos[t],v=V[t],rl=S.rl[t],h="",no=0,i;
+    for(i=0;i<S.orders.length;i++)if(S.orders[i].tok===t)no++;
+    if(p.n===0)h='Поза: <span class="mut">нет</span> · реал <b class="'+(rl>=0?'pos':'neg')+'">'+money(rl)+'</b>';
+    else{
+      var mk=v.have?(p.n>0?v.bb:v.ba):p.avg,un=p.n*(mk-p.avg)/100,tt=un+rl;
+      h='Поза: <b class="'+(p.n>0?'buy':'sell')+'">'+(p.n>0?'+':'')+Math.round(p.n)+' шт</b> @ '+p.avg.toFixed(1)+'¢ · нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b> · реал '+money(rl)+' · итого <b class="'+(tt>=0?'pos':'neg')+'">'+money(tt)+'</b>';
+    }
+    if(no)h+=' · лимиток '+no;
+    el("pos"+t).innerHTML=h;
+    var hh="ЛКМ/ПКМ по стакану — торговля";
+    if(HOV===t&&v.hq!=null&&v.have)hh=v.hq+"¢ ×"+PAPER.size+": "+(v.hq>=v.ba?"ЛКМ купить по рынку · ПКМ лимит продажа":(v.hq<=v.bb?"ЛКМ лимит покупка · ПКМ продать по рынку":"ЛКМ лимит покупка · ПКМ лимит продажа"))+" · СКМ снять";
+    el("hint"+t).textContent=hh;
+  });
+  if(tabJ&&jDirty){
+    jDirty=false;var jh="",L=PAPER.log,i2,r;
+    for(i2=0;i2<Math.min(L.length,150);i2++){r=L[i2];
+      jh+='<div class="tr"><span class="t">'+hms(r.t)+'</span><span class="chip '+r.tok+'">'+r.tok+'</span><span class="'+(r.side==="BUY"?"buy":"sell")+'">'+(r.side==="BUY"?"КУП":"ПРОД")+'</span><span class="px">'+r.px.toFixed(1)+'¢</span><span class="sz">'+k(r.sz)+'</span><span class="usd '+(r.real>0?'pos':(r.real<0?'neg':'mut'))+'">'+(r.real?money(r.real):r.kind)+'</span></div>';}
+    el("tape").innerHTML=jh||'<div class="note">Сделок пока нет. ЛКМ/ПКМ по стакану.</div>';
+    el("tapesum").textContent="итого реал "+money(PAPER.real)+" · сделок "+L.length;
+  }
+}
+document.addEventListener("keydown",function(e){
+  var tg=e.target&&e.target.tagName;if(tg==="TEXTAREA")return;if(tg==="INPUT"&&e.code==="Enter"){e.target.blur();return}
+  var kk=(e.key||"").toLowerCase();
+  if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
+  if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"]);return}
+  if(e.code==="ShiftLeft"){if(!e.repeat)recenter();return}
+  if(e.code==="KeyC")recenter();
+});
+document.addEventListener("keyup",function(e){if(e.code==="Space")e.preventDefault()});
+document.addEventListener("click",function(e){if(e.target&&e.target.tagName==="BUTTON")e.target.blur()});
+setInterval(psave,5000);
 
 // ───── данные ─────
 function toMap(a){var o={};for(var i=0;i<a.length;i++)o[a[i][0]]=[a[i][1],a[i][2]];return o}
@@ -574,6 +996,8 @@ function setBook(tok,b){
   if(bb===null&&ba===null)return;
   if(bb===null)bb=ba-1;if(ba===null)ba=bb+1;
   v.bb=bb;v.ba=ba;var mid=(bb+ba)/2;
+  var S0=PS();
+  if(S0){S0.mid[tok]=mid;for(i=0;i<S0.orders.length;i++){var o0=S0.orders[i];if(o0.tok===tok){var l0=o0.side==="BUY"?(v.bid[o0.q]||0):(v.ask[o0.q]||0);if(o0.ahead>l0)o0.ahead=l0}}}
   if(!v.have){
     v.have=true;v.cen=v.tgt=mid;
     for(i=0;i<b.b.length;i++)v.dbid[b.b[i][0]]=b.b[i][1];
@@ -589,11 +1013,11 @@ function addTrades(list,hist){
     for(j=0;j<Math.min(6,tape.length);j++){var tt=tape[j];if(tt.tok===tok&&tt.side===side&&tt.px===a[4]&&Math.abs(a[1]-tt.t)<400){tm=tt;break}}
     if(tm){tm.sz+=sz;tm.n++;tm.t=Math.max(tm.t,a[1])}else tape.unshift({t:a[1],tok:tok,side:side,px:a[4],sz:sz,n:1});
     if(hist)continue;
+    paperOnTrade(tok,side,q,sz);
     arr.push(a[1]);
     var f=FL[tok][q];
     if(f&&f.side===side&&Date.now()-f.t<450){f.sz+=sz;f.t=Date.now()}else FL[tok][q]={t:Date.now(),side:side,sz:sz};
     LT[tok]={q:q,side:side,t:Date.now()};
-    pcheck(tok,q); // бумажные лимитки исполняются по ленте
     var L=B[tok],b=null;
     for(j=L.length-1;j>=0&&j>=L.length-14;j--){var x=L[j];if(x.q===q&&x.side===side&&a[1]-x.tL<400){b=x;break}}
     if(b){b.sz+=sz;b.n++;b.tL=a[1];b.u=Date.now()}
@@ -605,126 +1029,40 @@ function addTrades(list,hist){
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
   skew=m.now-Date.now();
-  if(m.reset){psettle();clearAll()}
-  if(m.slug)SLUG=m.slug;
+  var S=PS();
+  if(S&&m.slug){
+    if(S.slug&&S.slug!==m.slug)paperSettle(S);
+    S.slug=m.slug;
+    if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
+  }
+  if(m.reset)clearAll();
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close};BIN=m.bin;FEED=m.feed;
   if(m.up)setBook("Up",m.up);
   if(m.down)setBook("Down",m.down);
-  if(m.up||m.down){pcheck("Up",null);pcheck("Down",null)}
   if(m.prof){PR.Up=toMap(m.prof.up);PR.Down=toMap(m.prof.down)}
   if(m.tr&&m.tr.length)addTrades(m.tr,!!m.hist);
 }
 var es=null;
 function connect(){
   if(es){es.close();es=null}
-  clearAll();M=null;SLUG="";
+  clearAll();M=null;ensureS();
   es=new EventSource("/api/stream?key="+encodeURIComponent(coin+"|"+win)+"&t="+encodeURIComponent(tk));
   es.onmessage=function(e){try{onMsg(JSON.parse(e.data))}catch(x){}};
   es.onerror=function(){el("stat").textContent="нет связи с сервером, переподключаюсь…"};
 }
 
-// ───── бумажная торговля (только в браузере, реальных ордеров нет) ─────
-var FAM="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
-var SLUG="",PAPER={},LOT=10,PMSG={Up:null,Down:null},paperReal=0;
-try{var ps=JSON.parse(localStorage.getItem("domPaper")||"{}");if(ps.lot)LOT=ps.lot;if(ps.real)paperReal=ps.real}catch(e){}
-function psave(){try{localStorage.setItem("domPaper",JSON.stringify({lot:LOT,real:paperReal}))}catch(e){}}
-// состояние по текущему рынку (окну): позиции Up/Down и заявки
-function pst(){if(!PAPER[SLUG])PAPER[SLUG]={Up:{qty:0,avg:0,real:0},Down:{qty:0,avg:0,real:0},ord:[]};return PAPER[SLUG]}
-function pnote(tok,txt){PMSG[tok]={txt:txt,t:Date.now()}}
-// исполнение: px в центах, sz в акциях
-function pfill(tok,side,px,sz){
-  var p=pst()[tok];
-  if(side==="BUY"){p.avg=(p.avg*p.qty+px*sz)/(p.qty+sz);p.qty+=sz}
-  else{sz=Math.min(sz,p.qty);if(sz<=0)return 0;var r=(px-p.avg)*sz/100;p.real+=r;paperReal+=r;p.qty-=sz;if(p.qty<1e-9){p.qty=0;p.avg=0}psave()}
-  pnote(tok,(side==="BUY"?"куплено ":"продано ")+k(sz)+" @ "+fmt(px,1)+"¢");
-  return sz;
-}
-// по рынку: идём по стакану, пока не наберём объём
-function pmarket(tok,side,want){
-  var v=V[tok],p=pst()[tok],need=want||LOT,got=0,cost=0,q,s,t;
-  if(side==="SELL")need=Math.min(need,p.qty);
-  if(need<=0){pnote(tok,"нет позиции для продажи");return}
-  if(side==="BUY"){for(q=v.ba;q<=99&&got<need;q++){s=v.ask[q]||0;if(s>0){t=Math.min(s,need-got);got+=t;cost+=t*q}}}
-  else{for(q=v.bb;q>=1&&got<need;q--){s=v.bid[q]||0;if(s>0){t=Math.min(s,need-got);got+=t;cost+=t*q}}}
-  if(got<=0){pnote(tok,"стакан пуст");return}
-  pfill(tok,side,cost/got,got);
-}
-// лимитка; клик по цене, где уже стоит своя заявка, — снять её
-function plimit(tok,side,q){
-  var S=pst(),i,o;
-  for(i=0;i<S.ord.length;i++){o=S.ord[i];if(o.tok===tok&&o.q===q){S.ord.splice(i,1);pnote(tok,"заявка "+q+"¢ снята");return}}
-  if(side==="SELL"){
-    var pend=0;for(i=0;i<S.ord.length;i++)if(S.ord[i].tok===tok&&S.ord[i].side==="SELL")pend+=S.ord[i].sz;
-    var free=S[tok].qty-pend;if(free<=0){pnote(tok,"нечего продавать: сначала купи");return}
-    S.ord.push({tok:tok,side:side,q:q,sz:Math.min(LOT,free)});
-  }else S.ord.push({tok:tok,side:side,q:q,sz:LOT});
-  pnote(tok,"лимит "+(side==="BUY"?"покупка":"продажа")+" "+q+"¢");
-}
-// лимитка исполняется, если прошла сделка по нашей цене или лучше, либо стакан встал на нашу цену
-function pcheck(tok,tq){
-  if(!SLUG||!PAPER[SLUG])return;
-  var S=PAPER[SLUG],v=V[tok],i,o,hit;
-  for(i=S.ord.length-1;i>=0;i--){o=S.ord[i];if(o.tok!==tok)continue;
-    hit=o.side==="BUY"?((tq!==null&&tq<=o.q)||(v.have&&v.ba<=o.q)):((tq!==null&&tq>=o.q)||(v.have&&v.bb>=o.q));
-    if(hit){S.ord.splice(i,1);pfill(tok,o.side,o.q,o.sz)}}
-}
-function pclick(tok,e){
-  var v=V[tok];if(!v.have||!SLUG)return;
-  var r=v.c.getBoundingClientRect(),q=Math.round(v.cen+(v.H/2-(e.clientY-r.top))/RH);
-  if(q<1||q>99)return;
-  if(e.button===0){if(q>=v.ba)pmarket(tok,"BUY");else plimit(tok,"BUY",q)}
-  else{if(q<=v.bb)pmarket(tok,"SELL");else plimit(tok,"SELL",q)}
-}
-function pclose(){
-  if(!SLUG)return;var S=pst();S.ord=[];
-  ["Up","Down"].forEach(function(t){if(S[t].qty>0)pmarket(t,"SELL",S[t].qty);else pnote(t,"заявки сняты")});
-}
-// конец окна: победивший токен = 100¢, проигравший = 0 (по Binance относительно открытия окна)
-function psettle(){
-  if(!SLUG||!PAPER[SLUG]||!M)return;
-  if(Date.now()+skew<M.closeMs-1500)return; // окно не закончилось, просто переключились
-  var S=PAPER[SLUG];S.ord=[];
-  if(!(BIN&&BIN.px&&BIN.open))return;
-  var upWin=BIN.px>=BIN.open;
-  ["Up","Down"].forEach(function(t){if(S[t].qty>0)pfill(t,"SELL",(t==="Up")===upWin?100:0,S[t].qty)});
-  delete PAPER[SLUG];
-}
-// свои заявки, линия средней цены и панель позиции внизу стакана
-function pdraw(ctx,tok,v,W,H,fs,prx){
-  var S=SLUG&&PAPER[SLUG];
-  var p=S?S[tok]:{qty:0,avg:0,real:0},C=palette(),i,o,y;
-  ctx.font="bold "+fs+"px "+FAM;ctx.textBaseline="middle";
-  if(S)for(i=0;i<S.ord.length;i++){o=S.ord[i];if(o.tok!==tok)continue;y=H/2-(o.q-v.cen)*RH;if(y<-RH||y>H+RH)continue;
-    var lb=(o.side==="BUY"?"B ":"S ")+k(o.sz),lw=ctx.measureText(lb).width+10;
-    ctx.fillStyle="rgb("+(o.side==="BUY"?C.buy:C.sell)+")";ctx.fillRect(prx-lw-2,y-RH/2+1,lw,RH-2);
-    ctx.strokeStyle="#fff";ctx.lineWidth=1;ctx.strokeRect(prx-lw-1.5,y-RH/2+1.5,lw-1,RH-3);
-    ctx.fillStyle="#fff";ctx.textAlign="center";ctx.fillText(lb,prx-lw/2-2,y)}
-  if(p.qty>0){y=H/2-(p.avg-v.cen)*RH;ctx.save();ctx.strokeStyle=C.tx;ctx.globalAlpha=.85;ctx.lineWidth=1;ctx.setLineDash([8,4]);ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();ctx.restore()}
-  var un=p.qty>0&&v.bb>0?(v.bb-p.avg)*p.qty/100:0,tot=un+p.real;
-  var txt=p.qty>0?("поз "+k(p.qty)+" @ "+fmt(p.avg,1)+"¢   PnL "+(un>=0?"+":"")+"$"+fmt(un,2)):"нет позиции";
-  txt+="   реал "+(p.real>=0?"+":"")+"$"+fmt(p.real,2);
-  var ph=RH+8;
-  ctx.fillStyle="rgba(0,0,0,.78)";ctx.fillRect(0,H-ph,W,ph);
-  ctx.textAlign="left";ctx.fillStyle=tot>0.0001?"#24c87d":(tot<-0.0001?"#f05064":"#dfe6ee");ctx.fillText(txt,8,H-ph/2);
-  var pm=PMSG[tok];
-  if(pm&&Date.now()-pm.t<3000){var mw=ctx.measureText(pm.txt).width+12;ctx.fillStyle="rgba(0,0,0,.78)";ctx.fillRect(8,H-ph-RH-6,mw,RH+2);ctx.fillStyle="#e0b341";ctx.fillText(pm.txt,14,H-ph-RH/2-5)}
-  ctx.font=fs+"px "+FAM;
-}
-el("lot").value=LOT;
-el("lot").onchange=function(){var x=Math.max(1,Math.round(Number(el("lot").value)||10));LOT=x;el("lot").value=x;psave()};
-
 // ───── рисование ─────
+var FAM="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
 function draw(tok,dt){
-  var v=V[tok],c=v.c,W=c.parentNode.clientWidth,H=Math.max(240,Math.floor(window.innerHeight-(c.getBoundingClientRect().top+window.scrollY)-6)),dpr=window.devicePixelRatio||1;
+  var v=V[tok],c=v.c,W=c.parentNode.clientWidth,H=booksH(),dpr=window.devicePixelRatio||1;
   if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);c.style.height=H+"px"}
-  v.H=H;
   var ctx=c.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
   var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
-  var fs=Math.max(7,Math.min(12,RH-3));
+  var fs=Math.max(9,Math.min(12,RH-4));
   ctx.font=fs+"px "+FAM;ctx.textBaseline="middle";
   if(!v.have){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("нет данных стакана",10,20);return}
 
-  var PROW=showProf?PROWF:0,LADW=PROW+VOLW+PRW,bubW=Math.max(60,W-LADW),pfx=bubW,vx0=bubW+PROW,prx=vx0+VOLW,vw=VOLW-6;
+  var PROW=showProf?PROWF:0,LADW=PROW+VOLW+PRW+OW,bubW=Math.max(60,W-LADW),pfx=bubW,vx0=bubW+PROW,prx=vx0+VOLW,ox=prx+PRW,vw=VOLW-6;v.vx0=vx0;v.prx=prx;v.ox=ox;v.Hc=H;
   // плавный автоцентр: лестница едет за ценой с затуханием, без рывков
   if(auto){v.cen+=(v.tgt-v.cen)*(1-Math.exp(-dt/110));if(Math.abs(v.tgt-v.cen)<0.004)v.cen=v.tgt}
   var R=H/RH,qHi=Math.min(99,Math.ceil(v.cen+R/2+1)),qLo=Math.max(1,Math.floor(v.cen-R/2-1));
@@ -793,9 +1131,43 @@ function draw(tok,dt){
     if(ts>0){ctx.fillStyle=C.sizeT;ctx.font=(trr>=1?"bold ":"")+fs+"px "+FAM;ctx.textAlign="left";ctx.fillText(k(ts),vx0+4,y);ctx.font=fs+"px "+FAM}
     // цена
     var isA=q===v.ba,isB=q===v.bb,lt=LT[tok],isL=lt&&lt.q===q;
-    if(isL){ctx.fillStyle=C.ltBg;ctx.fillRect(prx+1,top,W-prx-1,RH-1)}
+    if(isL){ctx.fillStyle=C.ltBg;ctx.fillRect(prx+1,top,PRW-1,RH-1)}
     ctx.fillStyle=isL?C.ltTx:C.priceT;ctx.font=((isA||isB||isL)?"bold ":"")+fs+"px "+FAM;ctx.textAlign="right";ctx.fillText(String(q),prx+PRW-6,y);ctx.font=fs+"px "+FAM;
     if(isL){var la=1-(nowMs-lt.t)/1500;if(la>0){ctx.fillStyle="rgba("+(lt.side==="BUY"?C.buy:C.sell)+","+la+")";ctx.beginPath();ctx.arc(prx+6,y,3,0,6.2832);ctx.fill()}}
+  }
+  // наведение мыши
+  if(v.hq!=null&&v.hx>=vx0){var hy=H/2-(v.hq-v.cen)*RH;ctx.fillStyle=C.hov;ctx.fillRect(vx0,hy-RH/2,W-vx0,RH)}
+  // наша поза: зелёная/красная зона растягивается от цены входа до текущей цены
+  var S=PS(),pp=S?S.pos[tok]:null;
+  if(S&&pp&&pp.n!==0){
+    var mk=pp.n>0?v.bb:v.ba,pnl=pp.n*(mk-pp.avg)/100,ya0=H/2-(pp.avg-v.cen)*RH,ym0=H/2-(mk-v.cen)*RH,zc=pnl>=0?"36,200,125":"240,70,85";
+    var zt=Math.min(ya0,ym0),zh=Math.max(2,Math.abs(ya0-ym0));
+    ctx.fillStyle="rgba("+zc+","+(zoneA*0.55)+")";ctx.fillRect(0,zt,vx0,zh);
+    ctx.fillStyle="rgba("+zc+","+(zoneA*0.8)+")";ctx.fillRect(vx0,zt,prx-vx0,zh);
+    ctx.fillStyle="rgba("+zc+","+(zoneA*1.1)+")";ctx.fillRect(prx,zt,PRW,zh);
+    ctx.fillStyle="rgba("+zc+","+Math.min(0.92,zoneA*2.2)+")";ctx.fillRect(ox,zt,OW,zh);
+    ctx.save();ctx.setLineDash([5,4]);ctx.strokeStyle="rgba("+zc+",.85)";ctx.beginPath();ctx.moveTo(0,ya0);ctx.lineTo(W,ya0);ctx.stroke();ctx.restore();
+    ctx.fillStyle=pp.n>0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.beginPath();rrect(ctx,ox+2,ya0-RH/2+1,OW-4,RH-2,3);ctx.fill();
+    ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle="#fff";ctx.textAlign="center";ctx.fillText((pp.n>0?"+":"-")+k(Math.abs(pp.n)),ox+OW/2,ya0);
+    var dir=ym0<=ya0?-1:1,ty=ym0+dir*RH*0.95,ptx=money(pnl),pw2=ctx.measureText(ptx).width+8;
+    ctx.fillStyle="rgba(0,0,0,.65)";ctx.fillRect(ox+OW/2-pw2/2,ty-RH/2+2,pw2,RH-4);
+    ctx.fillStyle=pnl>=0?"#5cf0a8":"#ff8392";ctx.fillText(ptx,ox+OW/2,ty);
+    ctx.font=fs+"px "+FAM;
+  }
+  // наши лимитки: полоса по строке и метка справа (клик по метке — снять)
+  if(S){
+    for(var oi=0;oi<S.orders.length;oi++){
+      var od=S.orders[oi];if(od.tok!==tok)continue;
+      var oy=H/2-(od.q-v.cen)*RH;if(oy<-RH||oy>H+RH)continue;
+      var isb=od.side==="BUY",oc=isb?C.buy:C.sell;
+      ctx.fillStyle="rgba("+oc+",.18)";ctx.fillRect(0,oy-RH/2,W,RH);
+      ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle="rgba("+oc+",.95)";ctx.beginPath();ctx.moveTo(0,oy);ctx.lineTo(ox,oy);ctx.stroke();ctx.restore();
+      var tpo=(pp&&((od.side==="SELL"&&pp.n>0&&od.q>pp.avg)||(od.side==="BUY"&&pp.n<0&&od.q<pp.avg)));
+      var tgx=(tpo?"ТП":(isb?"К":"П"))+k(od.rem);
+      ctx.fillStyle=isb?C.cyan:C.rose;ctx.beginPath();rrect(ctx,ox+2,oy-RH/2+1,OW-4,RH-2,3);ctx.fill();
+      ctx.fillStyle="#04222a";ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="center";ctx.fillText(tgx,ox+OW/2,oy);ctx.font=fs+"px "+FAM;
+      if(od.ahead>0){ctx.fillStyle=C.cyan;ctx.textAlign="right";ctx.fillText("оч "+k(od.ahead),vx0-4,oy)}
+    }
   }
   // разделители колонок и линии спреда
   ctx.fillStyle=C.grid2;ctx.fillRect(vx0,0,1,H);ctx.fillRect(prx,0,1,H);if(showProf)ctx.fillRect(pfx,0,1,H);
@@ -836,9 +1208,6 @@ function draw(tok,dt){
   ctx.fillStyle=dl>=0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.fillText("Δ "+(dl>=0?"+":"")+dl.toFixed(1)+"%",8,52);
   if(M){var lf=Math.max(0,Math.round((M.closeMs-(nowMs+skew))/1000));ctx.fillStyle=C.tx;ctx.fillText(Math.floor(lf/60)+":"+pad(lf%60),8,68)}
   ctx.font=fs+"px "+FAM;
-
-  // бумажная торговля: заявки, средняя, панель позиции
-  pdraw(ctx,tok,v,W,H,fs,prx);
 }
 
 var lastT=performance.now();
@@ -851,8 +1220,245 @@ function frame(now){
   var target=mode==="tape"?Math.min(520,45+rateG*38):30;
   spd+=(target-spd)*(1-Math.exp(-dt/300));
   P+=spd*dt/1000;
-  draw("Up",dt);draw("Down",dt);
+  draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
   requestAnimationFrame(frame);
+}
+
+// ───── финрез сверху ─────
+var resetArm=0;
+function finUI(){
+  var S=PS(),un=0,i,r,cl=0,w=0,sum=0,best=0,worst=0;
+  if(S){["Up","Down"].forEach(function(t){var ps=S.pos[t],v=V[t];if(ps.n!==0&&v.have){var mk=ps.n>0?v.bb:v.ba;un+=ps.n*(mk-ps.avg)/100}})}
+  for(i=0;i<PAPER.log.length;i++){r=PAPER.log[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
+  var tot=PAPER.real+un;
+  el("fTot").className="finbig "+(tot>=0?"pos":"neg");el("fTot").textContent=money(tot);
+  el("fReal").innerHTML='реал <b class="'+(PAPER.real>=0?'pos':'neg')+'">'+money(PAPER.real)+'</b>';
+  el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
+  el("fStat").textContent="закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
+  el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
+}
+el("finReset").onclick=function(){
+  if(Date.now()<resetArm){PAPER.real=0;PAPER.log=[];resetArm=0;jDirty=true;psave();toast("Финрез обнулён")}
+  else resetArm=Date.now()+3000;
+};
+
+// ───── графики 5м: Chainlink (как считает Polymarket) и Binance ─────
+var CTF=300000,MOCKC=/*MOCK*/false,BASEP={BTC:50000,ETH:3000,SOL:150,XRP:2.4,DOGE:0.2},CSLOT=11;
+function mkCh(id){return{cv:el(id),c:[],tw:[],px:null,tickAt:0,wsAt:0,ok:false,y0:0,y1:0,have:false,hx:null,hy:null,st:null,slot:CSLOT,xo:0,man:false,my0:0,my1:0}}
+var CH={cl:mkCh("cCl"),bn:mkCh("cBn")};
+var clES=null,bnWS=null,bnTimer=null,bnPoll=null,bnHostI=0,bnGen=0;
+function candleAdd(arr,t,px){
+  var bt=Math.floor(t/CTF)*CTF,l=arr.length?arr[arr.length-1]:null;
+  if(!l||bt>l.t){arr.push({t:bt,o:px,h:px,l:px,c:px});if(arr.length>900)arr.shift()}
+  else if(bt===l.t){if(px>l.h)l.h=px;if(px<l.l)l.l=px;l.c=px}
+}
+// Chainlink идёт через сервер (SSE): он держит свечи и TWAP и шлёт каждое изменение сразу
+function connectCl(){
+  if(clES){clES.close();clES=null}
+  var ch=CH.cl;ch.c=[];ch.tw=[];ch.px=null;ch.have=false;ch.st=null;ch.tickAt=0;
+  clES=new EventSource("/api/px?sym="+coin+"&t="+encodeURIComponent(tk));
+  clES.onmessage=function(e){
+    var m,i;try{m=JSON.parse(e.data)}catch(x){return}
+    if(m.hist){ch.c=m.hist;ch.tw=m.tw||[]}
+    if(m.prev&&ch.c.length>1){var pv=ch.c[ch.c.length-2];if(pv&&pv.t===m.prev.t)ch.c[ch.c.length-2]=m.prev}
+    if(m.cur){
+      var l=ch.c.length?ch.c[ch.c.length-1]:null;
+      if(l&&l.t===m.cur.t)ch.c[ch.c.length-1]=m.cur;
+      else if(!l||m.cur.t>l.t){ch.c.push(m.cur);if(ch.c.length>900)ch.c.shift()}
+    }
+    if(m.tw&&!m.hist){for(i=0;i<m.tw.length;i++)ch.tw.push(m.tw[i]);if(ch.tw.length>2500)ch.tw.splice(0,ch.tw.length-2500)}
+    if(m.px)ch.px=m.px;
+    if(m.cur||m.hist)ch.tickAt=Date.now();
+    if(m.st)ch.st=m.st;
+  };
+  clES.onerror=function(){ch.st={ok:false,err:"нет связи с сервером"}};
+}
+// Binance идёт напрямую из браузера (WebSocket aggTrade — каждая сделка), история свечей по REST
+function connectBn(){
+  bnGen++;var gen=bnGen,ch=CH.bn;
+  if(bnWS){try{bnWS.onclose=null;bnWS.close()}catch(e){}bnWS=null}
+  if(bnTimer){clearInterval(bnTimer);bnTimer=null}
+  if(bnPoll){clearInterval(bnPoll);bnPoll=null}
+  ch.c=[];ch.px=null;ch.ok=false;ch.have=false;ch.wsAt=0;ch.tickAt=0;
+  if(MOCKC){mockBin(gen);return}
+  var sym=coin+"USDT",hosts=["https://api.binance.com","https://data-api.binance.vision"];
+  (function hist(i){
+    if(i>=hosts.length||gen!==bnGen)return;
+    fetch(hosts[i]+"/api/v3/klines?symbol="+sym+"&interval=5m&limit=240").then(function(r){return r.json()}).then(function(rows){
+      if(gen!==bnGen)return;
+      var h=rows.map(function(r){return{t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}});
+      var lastT=h.length?h[h.length-1].t:0;
+      var extra=ch.c.filter(function(x){return x.t>lastT});
+      ch.c=h.concat(extra);
+      if(!ch.px&&h.length)ch.px=h[h.length-1].c;
+    }).catch(function(){hist(i+1)});
+  })(0);
+  var wsHosts=["wss://stream.binance.com:9443/ws/","wss://data-stream.binance.vision/ws/"];
+  function open(){
+    if(gen!==bnGen)return;
+    var w=new WebSocket(wsHosts[bnHostI%wsHosts.length]+sym.toLowerCase()+"@aggTrade");bnWS=w;
+    w.onopen=function(){ch.ok=true};
+    w.onmessage=function(e){var d;try{d=JSON.parse(e.data)}catch(x){return}var p=+d.p;if(!(p>0))return;ch.wsAt=ch.tickAt=Date.now();ch.px=p;candleAdd(ch.c,d.T||Date.now(),p)};
+    w.onclose=function(){ch.ok=false;if(gen===bnGen){bnHostI++;setTimeout(open,1000)}};
+    w.onerror=function(){try{w.close()}catch(x){}};
+  }
+  open();
+  // запасной вариант: если WebSocket молчит — быстрый опрос цены
+  bnPoll=setInterval(function(){
+    if(gen!==bnGen||Date.now()-(ch.wsAt||0)<3000)return;
+    fetch(hosts[0]+"/api/v3/ticker/price?symbol="+sym).then(function(r){return r.json()}).then(function(j){
+      if(gen!==bnGen)return;var p=+j.price;if(p>0){ch.px=p;ch.tickAt=Date.now();candleAdd(ch.c,Date.now(),p)}
+    }).catch(function(){});
+  },600);
+}
+function mockBin(gen){
+  var ch=CH.bn,base=BASEP[coin]||100,t0=Math.floor(Date.now()/CTF)*CTF,q=base,i,arr=[];
+  for(i=120;i>=1;i--){var o=q,cc=o*(1+(Math.random()-0.5)*0.004);arr.push({t:t0-i*CTF,o:o,h:Math.max(o,cc)*(1+Math.random()*0.0015),l:Math.min(o,cc)*(1-Math.random()*0.0015),c:cc});q=cc}
+  arr.push({t:t0,o:q,h:q,l:q,c:q});ch.c=arr;ch.px=q;ch.ok=true;ch.wsAt=ch.tickAt=Date.now();
+  bnTimer=setInterval(function(){if(gen!==bnGen)return;var px=ch.px*(1+(Math.random()-0.5)*0.0006);ch.px=px;ch.wsAt=ch.tickAt=Date.now();candleAdd(ch.c,Date.now(),px)},80);
+}
+// итог окна: TWAP сейчас против цены-цели (TWAP на старте окна)
+function twInfo(){
+  var ch=CH.cl;if(!ch.tw.length||!ch.c.length)return null;
+  var t0=ch.c[ch.c.length-1].t,ptb=null,i;
+  for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){ptb=ch.tw[i][1];break}}
+  if(ptb===null)ptb=ch.tw[ch.tw.length-1][1];
+  var last=ch.tw[ch.tw.length-1][1];
+  return{ptb:ptb,last:last,diff:last-ptb,t0:t0};
+}
+function niceStep(r){var e=Math.pow(10,Math.floor(Math.log(r)/Math.LN10)),f=r/e;return (f<1.5?1:f<3.5?2:f<7.5?5:10)*e}
+function fmtP(p,ref){return p.toFixed(ref>=1000?2:(ref>=10?3:(ref>=1?4:5)))}
+function drawChart(kind,dt){
+  var ch=CH[kind],cv=ch.cv,W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelRatio||1,i;
+  if(!W||!H)return;
+  if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+  var ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+  var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
+  ctx.font="11px "+FAM;ctx.textBaseline="middle";
+  var arr=ch.c,cl0=1e18;
+  if(kind==="cl"){
+    // слева от первой живой свечи Chainlink — тусклая история Binance, чтобы график не был пустым
+    cl0=arr.length?arr[0].t:1e18;
+    var bc=CH.bn.c,pc=[];for(i=0;i<bc.length;i++)if(bc[i].t<cl0)pc.push(bc[i]);
+    arr=pc.concat(arr);
+  }
+  if(!arr.length){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("ждём данные…",10,20);return}
+  var AX=72,BH=20,TP=10,slot=ch.slot,plotW=W-AX,plotH=H-BH-TP,lastT=arr[arr.length-1].t;
+  ch.xo=Math.max(-plotW*0.7,Math.min(Math.max(0,arr.length*slot-plotW*0.4),ch.xo));
+  var xl=function(t){return plotW-3*slot+ch.xo-(lastT-t)/CTF*slot};
+  var vis=[];for(i=0;i<arr.length;i++)if(xl(arr[i].t)>-slot)vis.push(arr[i]);
+  if(!vis.length)vis.push(arr[arr.length-1]);
+  var m=vis.length,lo=1e18,hi=-1e18,tw=kind==="cl"?ch.tw:null,info=kind==="cl"?twInfo():null;
+  for(i=0;i<m;i++){if(xl(vis[i].t)>plotW)continue;if(vis[i].l<lo)lo=vis[i].l;if(vis[i].h>hi)hi=vis[i].h}
+  if(lo>hi){lo=arr[arr.length-1].l;hi=arr[arr.length-1].h}
+  if(tw){var tL=vis[0].t;for(i=0;i<tw.length;i++)if(tw[i][0]>=tL){if(tw[i][1]<lo)lo=tw[i][1];if(tw[i][1]>hi)hi=tw[i][1]}}
+  if(ch.px){if(ch.px<lo)lo=ch.px;if(ch.px>hi)hi=ch.px}
+  var pd=(hi-lo)*0.12||hi*0.0005;lo-=pd;hi+=pd;
+  if(ch.man){ch.y0=ch.my0;ch.y1=ch.my1;ch.have=true}else if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{var ez=1-Math.exp(-dt/140);ch.y0+=(lo-ch.y0)*ez;ch.y1+=(hi-ch.y1)*ez}
+  var y0=ch.y0,y1=ch.y1,yOf=function(p){return TP+(y1-p)/(y1-y0)*plotH};
+  // сетка цен
+  var step=niceStep((y1-y0)/5),gp=Math.ceil(y0/step)*step;
+  ctx.textAlign="left";
+  for(;gp<y1;gp+=step){var gy=yOf(gp);ctx.fillStyle=C.grid;ctx.fillRect(0,gy,plotW,1);ctx.fillStyle=C.mut;ctx.fillText(fmtP(gp,hi),plotW+6,gy)}
+  // время
+  ctx.textAlign="center";
+  for(i=0;i<m;i++){if(vis[i].t%1800000===0){var gx=xl(vis[i].t),d0=new Date(vis[i].t);ctx.fillStyle=C.grid;ctx.fillRect(gx,TP,1,plotH);ctx.fillStyle=C.mut;ctx.fillText(pad(d0.getHours())+":"+pad(d0.getMinutes()),gx,H-BH/2)}}
+  // текущее окно (то, что сейчас торгуется на Polymarket)
+  var xw=xl(lastT);ctx.fillStyle="rgba(255,255,255,.045)";ctx.fillRect(xw,TP,plotW-xw,plotH);
+  // свечи
+  var UP="#24c87d",DN="#f05064";
+  for(i=0;i<m;i++){
+    var k0=vis[i],cx=xl(k0.t)+slot/2,col=k0.c>=k0.o?UP:DN;
+    ctx.globalAlpha=(kind==="cl"&&k0.t<cl0)?0.35:1;ctx.fillStyle=col;
+    var yh=yOf(k0.h),yl=yOf(k0.l),yo=yOf(k0.o),yc=yOf(k0.c);
+    ctx.fillRect(Math.round(cx)-0.5,yh,1,Math.max(1,yl-yh));
+    ctx.fillRect(cx-slot*0.34,Math.min(yo,yc),slot*0.68,Math.max(1,Math.abs(yo-yc)));
+  }
+  ctx.globalAlpha=1;
+  // Chainlink: линия TWAP и цена-цель
+  if(tw&&tw.length){
+    ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
+    for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
+    ctx.stroke();
+    if(info){
+      var pyy=yOf(info.ptb);ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xw,pyy);ctx.lineTo(plotW,pyy);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle="#ff9a2e";ctx.fillRect(plotW,pyy-8,AX,16);ctx.fillStyle="#1a0f00";ctx.textAlign="left";ctx.fillText("PTB "+fmtP(info.ptb,hi),plotW+4,pyy);
+    }
+    ctx.restore();
+  }
+  var curK=arr[arr.length-1];
+  if(kind==="bn"){var oy=yOf(curK.o);ctx.save();ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.beginPath();ctx.moveTo(xw,oy);ctx.lineTo(plotW,oy);ctx.stroke();ctx.restore()}
+  // текущая цена
+  if(ch.px){
+    var py=yOf(ch.px),upc=ch.px>=curK.o;
+    ctx.save();ctx.setLineDash([4,3]);ctx.strokeStyle=upc?UP:DN;ctx.beginPath();ctx.moveTo(0,py);ctx.lineTo(plotW,py);ctx.stroke();ctx.restore();
+    ctx.fillStyle=upc?UP:DN;ctx.fillRect(plotW,py-8,AX,16);ctx.fillStyle="#03140c";ctx.textAlign="left";ctx.font="bold 11px "+FAM;ctx.fillText(fmtP(ch.px,hi),plotW+4,py);ctx.font="11px "+FAM;
+  }
+  // легенда и «кто выигрывает сейчас»
+  ctx.textAlign="left";var ly=12;
+  if(kind==="cl"){
+    ctx.fillStyle="#f0c040";ctx.fillText("— TWAP 60с",8,ly);ctx.fillStyle="#ff9a2e";ctx.fillText("··· цена-цель (TWAP на старте окна)",92,ly);
+    if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText("сейчас: "+(up2?"UP":"DOWN")+"  "+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
+  }
+  if(ch.man||ch.xo!==0||ch.slot!==CSLOT){ctx.textAlign="right";ctx.fillStyle="#ff9a2e";ctx.fillText("вручную · 2× клик = авто",plotW-8,12);ctx.textAlign="left"}
+  // перекрестие
+  if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
+    var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
+    for(i=0;i<m;i++)if(vis[i].t===bk){kc=vis[i];break}
+    ctx.fillStyle="rgba(255,255,255,.25)";ctx.fillRect(ch.hx,TP,1,plotH);ctx.fillRect(0,ch.hy,plotW,1);
+    var hp=y1-(ch.hy-TP)/plotH*(y1-y0);ctx.fillStyle="#3a4756";ctx.fillRect(plotW,ch.hy-8,AX,16);ctx.fillStyle="#fff";ctx.textAlign="left";ctx.fillText(fmtP(hp,hi),plotW+4,ch.hy);
+    if(kc){var dd=new Date(kc.t);ctx.fillStyle=C.tx;ctx.fillText(pad(dd.getHours())+":"+pad(dd.getMinutes())+"  O "+fmtP(kc.o,hi)+"  H "+fmtP(kc.h,hi)+"  L "+fmtP(kc.l,hi)+"  C "+fmtP(kc.c,hi),8,ly+16)}
+  }
+}
+["cl","bn"].forEach(function(k2){
+  var ch=CH[k2],c=ch.cv,AXW=72,BHH=20,TPP=10,d=null;
+  function zone(e){var W=c.clientWidth,H=c.clientHeight;return e.offsetX>=W-AXW?"price":(e.offsetY>=H-BHH?"time":"plot")}
+  function toMan(){if(!ch.man){ch.man=true;ch.my0=ch.y0;ch.my1=ch.y1}}
+  function reset(){ch.man=false;ch.xo=0;ch.slot=CSLOT;ch.have=false}
+  el(k2==="cl"?"rsCl":"rsBn").onclick=reset;
+  c.addEventListener("dblclick",reset);
+  c.addEventListener("pointerdown",function(e){
+    if(e.button!==0||!ch.have)return;
+    c.setPointerCapture(e.pointerId);
+    d={z:zone(e),x:e.clientX,y:e.clientY,xo:ch.xo,slot:ch.slot,y0:ch.y0,y1:ch.y1,v:false};
+  });
+  c.addEventListener("pointermove",function(e){
+    ch.hx=e.offsetX;ch.hy=e.offsetY;
+    if(!d){var z=zone(e);c.style.cursor=z==="price"?"ns-resize":(z==="time"?"ew-resize":"crosshair");return}
+    var dx=e.clientX-d.x,dy=e.clientY-d.y,plotH=Math.max(50,c.clientHeight-BHH-TPP);
+    if(d.z==="price"){toMan();var f=Math.exp(dy/150),mid=(d.y0+d.y1)/2,half=(d.y1-d.y0)/2*f;ch.my0=mid-half;ch.my1=mid+half}
+    else if(d.z==="time"){ch.slot=Math.max(3,Math.min(40,d.slot*Math.exp(dx/200)))}
+    else{
+      ch.xo=d.xo+dx;
+      if(d.v||Math.abs(dy)>4){d.v=true;toMan();var sh=dy/plotH*(d.y1-d.y0);ch.my0=d.y0+sh;ch.my1=d.y1+sh}
+    }
+  });
+  var end=function(){d=null};
+  c.addEventListener("pointerup",end);c.addEventListener("pointercancel",end);
+  c.addEventListener("mouseleave",function(){ch.hx=null;ch.hy=null});
+  c.addEventListener("wheel",function(e){
+    e.preventDefault();
+    if(zone(e)==="price"&&ch.have){
+      toMan();var f=e.deltaY>0?1.12:0.89,p=ch.y1-(e.offsetY-TPP)/Math.max(50,c.clientHeight-BHH-TPP)*(ch.y1-ch.y0);
+      ch.my0=p-(p-ch.my0)*f;ch.my1=p+(ch.my1-p)*f;
+    }else ch.slot=Math.max(3,Math.min(40,ch.slot*(e.deltaY>0?0.9:1.1)));
+  },{passive:false});
+});
+function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
+function chartUI(){
+  var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
+  el("clT").textContent="Chainlink "+coin+"/USD · как считает Polymarket";
+  el("bnT").textContent="Binance "+coin+"USDT";
+  if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
+  if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">TWAP−PTB '+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
+  if(st&&st.ok)h+='<span class="pos">● '+esc(st.mode)+'</span> <span class="mut">тик '+(a.tickAt?ageMs(now-a.tickAt):'—')+(st.twReal?' · TWAP реальный':' · TWAP расчётный')+'</span>';
+  else h+='<span class="neg">● '+esc((st&&st.err)||'нет данных')+'</span>';
+  el("clS").innerHTML=h;
+  var bs="";
+  if(b.px){bs='<b>'+fmtP(b.px,b.px)+'</b> ';if(a.px){var dl=a.px-b.px;bs+='<span class="mut">Chainlink−Binance '+(dl>=0?'+':'')+dl.toFixed(b.px>=100?2:4)+'</span> '}}
+  bs+=(b.ok&&now-b.wsAt<3000)?'<span class="pos">● WS</span>':'<span class="neg">● '+(now-b.tickAt<3000?'опрос':'нет связи')+'</span>';
+  bs+=' <span class="mut">тик '+(b.tickAt?ageMs(now-b.tickAt):'—')+'</span>';
+  el("bnS").innerHTML=bs;
 }
 
 // ───── шапка и лента (редко, 4 раза в секунду) ─────
@@ -867,8 +1473,7 @@ function ui(){
   }
   var vv={Up:[0,0],Down:[0,0]};
   for(i=0;i<tape.length;i++){t=tape[i];if(now-t.t<=60000)vv[t.tok][t.side==="BUY"?0:1]+=t.px*t.sz}
-  el("tapesum").textContent="60с: Up К $"+k(vv.Up[0])+" П $"+k(vv.Up[1])+" · Down К $"+k(vv.Down[0])+" П $"+k(vv.Down[1]);
-  if(tapeDirty){
+  if(false){
     tapeDirty=false;var th="",mx=1,rows=Math.min(tape.length,160);
     for(i=0;i<rows;i++)if(tape[i].sz>mx)mx=tape[i].sz;
     for(i=0;i<rows;i++){t=tape[i];var u=t.px*t.sz,bg=u>=100?"big2":(u>=25?"big1":""),w=Math.max(3,Math.min(100,Math.sqrt(t.sz/mx)*100)),cc=t.side==="BUY"?C.buy:C.sell;
@@ -876,11 +1481,30 @@ function ui(){
     el("tape").innerHTML=th||'<div class="note">Сделок в этом окне пока нет'+((FEED&&!FEED.ws)?' (лента Polymarket не подключена)':'')+'</div>';
   }
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"});
-  var pt=el("paperTot");pt.textContent="бумага: реал "+(paperReal>=0?"+":"")+"$"+fmt(paperReal,2);pt.className=paperReal>0.0001?"pos":(paperReal<-0.0001?"neg":"mut");
-  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с";
+  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · бумага: "+money(PAPER.real);
+  footUI();finUI();chartUI();
 }
 
-applyPal();drawBtns();connect();setInterval(ui,250);requestAnimationFrame(frame);
+// ───── размер графиков руками: полоска над ними (высота) и перегородка между ними (ширина) ─────
+(function(){
+  var root=document.documentElement.style,box=el("charts"),H=Math.round(window.innerHeight*0.34),R=0.5;
+  try{var z=JSON.parse(localStorage.getItem("chartSize2")||"{}");if(z.h>=100&&z.h<=1200)H=z.h;if(z.r>=0.15&&z.r<=0.85)R=z.r}catch(e){}
+  function apply(){root.setProperty("--chh",H+"px");root.setProperty("--cwa",(R*2).toFixed(3)+"fr");root.setProperty("--cwb",((1-R)*2).toFixed(3)+"fr")}
+  function keep(){try{localStorage.setItem("chartSize2",JSON.stringify({h:H,r:R}))}catch(e){}}
+  function drag(h,move){
+    h.addEventListener("pointerdown",function(e){
+      e.preventDefault();h.setPointerCapture(e.pointerId);h.classList.add("drag");
+      var mv=function(ev){move(ev)};
+      var up=function(){h.classList.remove("drag");h.removeEventListener("pointermove",mv);h.removeEventListener("pointerup",up);keep()};
+      h.addEventListener("pointermove",mv);h.addEventListener("pointerup",up);
+    });
+  }
+  drag(el("rsz"),function(ev){var bt=box.getBoundingClientRect().bottom;H=Math.max(100,Math.min(Math.round(window.innerHeight*0.75),Math.round(bt-ev.clientY-34)));apply()});
+  drag(el("vsp"),function(ev){var b=box.getBoundingClientRect();R=Math.max(0.15,Math.min(0.85,(ev.clientX-b.left)/b.width));apply()});
+  el("rsz").ondblclick=function(){H=Math.round(window.innerHeight*0.34);R=0.5;apply();keep()};
+  apply();
+})();
+buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
 // ───────────────────────── сервер ─────────────────────────
@@ -896,6 +1520,27 @@ const srv = http.createServer(async (req, res) => {
     if (url.pathname === "/api/markets") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify([...markets.values()].map((m) => ({ key: m.key, coin: m.short, w: m.w, closeMs: m.m.closeTimeMs }))));
+      return;
+    }
+    if (url.pathname === "/api/px") {
+      const short = (url.searchParams.get("sym") ?? "BTC").toUpperCase();
+      if (!CLS.some((c) => c.short === short)) { res.writeHead(400); res.end("bad sym"); return; }
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      res.write(": ok\n\n");
+      const s = clS(short);
+      const tw = s.tw.slice(-1800);
+      const cli: PxClient = { res, short, ver: s.ver, twT: tw.length ? tw[tw.length - 1][0] : 0, lastSt: Date.now() };
+      res.write("data: " + JSON.stringify({ hist: s.candles, tw, px: s.px, ts: s.ts, st: clStatus(short) }) + "\n\n");
+      pxClients.add(cli);
+      const stop = (): void => { pxClients.delete(cli); };
+      req.on("close", stop);
+      res.on("close", stop);
+      res.on("error", stop);
       return;
     }
     if (url.pathname === "/api/stream") {
@@ -917,7 +1562,7 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    res.end(PAGE);
+    res.end(PAGE.replace("/*MOCK*/false", MOCK ? "true" : "false"));
   } catch (e) {
     try {
       res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
@@ -934,6 +1579,9 @@ srv.listen(PORT, "0.0.0.0", () => {
 });
 await refreshMarkets();
 connectWs();
+connectCl();
+connectCb();
 console.log(`[dom] рынков найдено: ${markets.size}`);
 setInterval(() => { void refreshMarkets().then(() => { connectWs(); prune(); }); }, 10_000);
 if (MOCK) setInterval(mockStep, 100);
+if (MOCK) setInterval(mockCl, 120);
