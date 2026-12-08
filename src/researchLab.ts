@@ -282,7 +282,7 @@ const BC_CFGS: TradeCfg[] = BC_LEVELS_PX.flatMap(([px, n0]) => BC_TFS.map(([lab,
   size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, entryPx: px, exact: true, sizeRefPrice: px, cap: enCapOf(px),
 })));
 // ══ v43: бумажные свечные ТС (все «тихие» — смотреть через «лаб сделки <группа> 24»): pb (пин-бар), fb (ложный пробой 6 св.), en (поглощение ≥0.5 ATR), bw (BCRP+тень ≥25%): по 3 ТС (5м/15м/1ч), вход по 0.80;
-// mr1..mr8 — «зеркало тени» (5м: mr1-4, 15м: mr5-8; X = 0.1/0.2/0.3/0.5%): вход сразу по ask в момент, когда цена прошла вверх X% → к открытию → вниз −X% (потолок 0.85, v45).
+// mr1..mr8 — «зеркало тени» (5м: mr1-4, 15м: mr5-8; X = 0.1/0.2/0.3/0.5%): вход сразу по ask в момент, когда цена прошла вверх X% → к открытию → вниз −X% (потолок 0.70, v47).
 const PAT_BASES: Array<[string, string, string]> = [["pb", "pinbar", "тень ≥60% диапазона"], ["fb", "sweep", "ложный пробой 6 св."], ["en", "engulf", "поглощение (тело ≥0.5 ATR)"], ["bw", "bcw", "тень ≥25% тела (BCRP)"]];
 const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([lab], i): TradeCfg => ({
   name: `${g}${i + 1}`, group: g, idea, combo: `${lab} · ${cmb}`,
@@ -292,12 +292,12 @@ const PAT_CFGS: TradeCfg[] = PAT_BASES.flatMap(([g, idea, cmb]) => BC_TFS.map(([
 const MR_CFGS: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS.map((X, xi): TradeCfg => ({
   name: `mr${wi * MIRROR_XS.length + xi + 1}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
   label: `Бумага mr${wi * MIRROR_XS.length + xi + 1}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
-  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.85,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.7,
 })));
 const MR_CFGS_X: TradeCfg[] = [5, 15].flatMap((wm, wi) => MIRROR_XS_EXTRA.map((X, xi): TradeCfg => ({
   name: `mr${9 + wi * MIRROR_XS_EXTRA.length + xi}`, group: "mr", idea: "mirror", combo: mirrorCombo(wm, X),
   label: `Бумага mr${9 + wi * MIRROR_XS_EXTRA.length + xi}: Зеркало тени ±${X}%, ${wm}м, вход сразу, все монеты`,
-  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.85,
+  size: 1.1, on: true, goalP: 0, goalL: 0, goalW: 0, paper: true, quiet: true, exact: true, sizeRefPrice: 0.8, cap: 0.7,
 })));
 const TRADE_CFGS: TradeCfg[] = [
   // ══ v11: КОЛЛЕКТИВ POJ (5 ТС, группа poj), только ETH. ВСЕ прежние ТС удалены. Ставка $1.1, дневная цель — 1 прибыльная сделка (goalW), старт 2026-11-22 00:00 UTC (= 07:00 Бангкок). Общий дневной стоп — TOTAL_STOP.
