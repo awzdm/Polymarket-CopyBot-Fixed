@@ -1,5 +1,5 @@
 /**
- * «Терминал Polymarket» v4 (+ бумажная торговля): живой стакан + лента + пузыри сделок, как в TigerTrade / cScalp, но по рынкам Polymarket.
+ * «Терминал Polymarket» v5 (+ бумажная торговля, финрез, графики Chainlink/Binance): живой стакан + лента + пузыри сделок, как в TigerTrade / cScalp, но по рынкам Polymarket.
  * Отдельный сервер — НИЧЕГО не покупает и не трогает торгового бота.
  *
  * Запуск вместо бота (Railway → Settings → Deploy → Custom Start Command):   npx tsx src/domTerminal.ts
@@ -334,6 +334,225 @@ function mockStep(): void {
   }
 }
 
+// ───────────────────────── Chainlink: цены, по которым Polymarket считает итог ─────────────────────────
+// 5-минутные up/down на Polymarket считаются по Chainlink (TWAP 60с). Откуда берём цены:
+//  1) PolyBolt  wss://ws-live-v2.polymarket.com/ws — нужны CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE
+//     (подойдут и POLY_API_KEY/SECRET/PASSPHRASE или POLYMARKET_API_KEY/SECRET/PASSPHRASE — те же, что у торгового бота)
+//  2) старый RTDS wss://ws-live-data.polymarket.com — без ключей, но Polymarket его отключает
+const BOLT_URL = "wss://ws-live-v2.polymarket.com/ws";
+const RTDS_URL = "wss://ws-live-data.polymarket.com";
+const PM_KEY = process.env.PM_API_KEY ?? process.env.POLY_API_KEY ?? process.env.POLYMARKET_API_KEY ?? process.env.CLOB_API_KEY ?? "";
+const PM_SECRET = process.env.PM_API_SECRET ?? process.env.POLY_API_SECRET ?? process.env.POLYMARKET_API_SECRET ?? process.env.CLOB_SECRET ?? process.env.CLOB_API_SECRET ?? "";
+const PM_PASS = process.env.PM_API_PASSPHRASE ?? process.env.POLY_API_PASSPHRASE ?? process.env.POLYMARKET_API_PASSPHRASE ?? process.env.CLOB_PASS_PHRASE ?? process.env.CLOB_API_PASSPHRASE ?? "";
+const CL_TF = 300_000; // свечи 5 минут
+const MOCK_BASE: Record<string, number> = { BTC: 50000, ETH: 3000, SOL: 150, XRP: 2.4, DOGE: 0.2 };
+const CLS = COINS.map((c) => ({ short: c.short, bolt: c.short.toLowerCase() + "usd", rtds: c.short.toLowerCase() + "/usd" }));
+const BOLT_MAP = new Map(CLS.map((c) => [c.bolt, c.short] as [string, string]));
+const RTDS_MAP = new Map(CLS.map((c) => [c.rtds, c.short] as [string, string]));
+
+interface Cndl { t: number; o: number; h: number; l: number; c: number }
+interface ClSt { candles: Cndl[]; ticks: Array<[number, number]>; tw: Array<[number, number]>; twRealAt: number; px: number | null; ts: number; at: number; ver: number }
+const clSt = new Map<string, ClSt>();
+function clS(short: string): ClSt {
+  let s = clSt.get(short);
+  if (!s) { s = { candles: [], ticks: [], tw: [], twRealAt: 0, px: null, ts: 0, at: 0, ver: 0 }; clSt.set(short, s); }
+  return s;
+}
+let clMode = MOCK ? "mock" : "";
+let clOpen = false, clTickAt = 0, clErr = "", clForceRtds = false;
+let clSock: WebSocket | null = null, clPing: NodeJS.Timeout | null = null, clRetry: NodeJS.Timeout | null = null;
+
+function pushTw(s: ClSt, t: number, v: number): void {
+  const lt = s.tw[s.tw.length - 1];
+  if (lt && t <= lt[0]) return;
+  s.tw.push([t, v]);
+  while (s.tw.length > 2000) s.tw.shift();
+}
+/** Свой TWAP по тикам (если настоящий поток TWAP недоступен): среднее по времени за последние 60с. */
+function localTwap(s: ClSt, now: number): number | null {
+  const t0 = now - 60_000;
+  let area = 0, cov = 0;
+  for (let i = 0; i < s.ticks.length; i++) {
+    const a = Math.max(s.ticks[i][0], t0);
+    const b = i + 1 < s.ticks.length ? s.ticks[i + 1][0] : now;
+    if (b > a) { area += s.ticks[i][1] * (b - a); cov += b - a; }
+  }
+  return cov > 0 ? area / cov : null;
+}
+function clTick(short: string, px: number, tms: number): void {
+  if (!(px > 0)) return;
+  if (!(tms > 1e11)) tms = Date.now();
+  const s = clS(short);
+  const bt = Math.floor(tms / CL_TF) * CL_TF;
+  const a = s.candles;
+  const last = a[a.length - 1];
+  if (!last || bt > last.t) { a.push({ t: bt, o: px, h: px, l: px, c: px }); if (a.length > 900) a.shift(); }
+  else if (bt === last.t) { if (px > last.h) last.h = px; if (px < last.l) last.l = px; last.c = px; }
+  else {
+    for (let i = a.length - 2; i >= 0; i--) {
+      if (a[i].t === bt) { if (px > a[i].h) a[i].h = px; if (px < a[i].l) a[i].l = px; break; }
+      if (a[i].t < bt) break;
+    }
+    return;
+  }
+  const lt = s.ticks[s.ticks.length - 1];
+  if (!lt || tms >= lt[0]) s.ticks.push([tms, px]);
+  while (s.ticks.length > 2 && s.ticks[0][0] < tms - 90_000) s.ticks.shift();
+  s.px = px; s.ts = tms; s.at = Date.now(); clTickAt = s.at; clErr = "";
+  if (Date.now() - s.twRealAt > 5000) {
+    const tw = localTwap(s, tms);
+    if (tw !== null) pushTw(s, tms, tw);
+  }
+  s.ver++;
+}
+function clTw(short: string, v: number, tms: number): void {
+  if (!(v > 0)) return;
+  if (v > 1e15) v /= 1e18; // старый формат TWAP: целое с 18 знаками
+  if (!(tms > 1e11)) tms = Date.now();
+  const s = clS(short);
+  s.twRealAt = Date.now();
+  pushTw(s, tms, v);
+  s.ver++;
+}
+function feedPts(short: string, p: any, fn: (s: string, v: number, t: number) => void): void {
+  if (Array.isArray(p.data)) {
+    const d = [...p.data].sort((x: any, y: any) => Number(x.timestamp) - Number(y.timestamp));
+    for (const x of d) fn(short, Number(x.full_accuracy_value ?? x.value), Number(x.timestamp));
+  } else {
+    fn(short, Number(p.full_accuracy_value ?? p.value ?? p.price), Number(p.timestamp));
+  }
+}
+function handleCl(raw: string, sock: WebSocket, bolt: boolean): void {
+  if (!raw || raw === "PONG") return;
+  let j: any;
+  try { j = JSON.parse(raw); } catch { return; }
+  for (const m of Array.isArray(j) ? j : [j]) {
+    if (bolt) {
+      if (m.op === "authed") {
+        sock.send(JSON.stringify({
+          op: "subscribe", rid: "s1",
+          subscriptions: CLS.flatMap((c) => [
+            { channel: "price.crypto", filter: { symbol: c.bolt } },
+            { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60 } },
+          ]),
+        }));
+        continue;
+      }
+      if (m.op === "error") {
+        clErr = `PolyBolt: ${m.code}${m.channel ? " (" + m.channel + ")" : ""}`;
+        if (m.code === "auth_invalid" || m.code === "auth_required") { clForceRtds = true; try { sock.close(); } catch { /* */ } }
+        continue;
+      }
+      if (m.op) continue;
+      const p = m.payload;
+      if (!p || Array.isArray(p)) continue;
+      const short = BOLT_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.channel === "price.crypto") feedPts(short, p, clTick);
+      else if (m.channel === "price.crypto.twap") feedPts(short, p, clTw);
+    } else {
+      const p = m.payload;
+      if (!p) continue;
+      const short = RTDS_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.topic === "crypto_prices_chainlink") feedPts(short, p, clTick);
+      else if (m.topic === "crypto_prices_twap_sixty") feedPts(short, p, clTw);
+    }
+  }
+}
+function connectCl(): void {
+  if (MOCK) return;
+  if (clRetry) { clearTimeout(clRetry); clRetry = null; }
+  const haveKeys = !!(PM_KEY && PM_SECRET && PM_PASS);
+  const bolt = haveKeys && !clForceRtds;
+  clMode = bolt ? "polybolt" : "rtds";
+  const sock = new WebSocket(bolt ? BOLT_URL : RTDS_URL);
+  clSock = sock;
+  sock.on("open", () => {
+    clOpen = true;
+    if (bolt) {
+      sock.send(JSON.stringify({ op: "auth", rid: "a1", auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS } }));
+    } else {
+      sock.send(JSON.stringify({
+        action: "subscribe",
+        subscriptions: CLS.flatMap((c) => [
+          { topic: "crypto_prices_chainlink", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+          { topic: "crypto_prices_twap_sixty", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+        ]),
+      }));
+      clPing = setInterval(() => { try { sock.send("PING"); } catch { /* */ } }, 5000);
+    }
+    console.log(`[dom] Chainlink: подключено (${clMode})`);
+  });
+  sock.on("message", (d) => { try { handleCl(d.toString(), sock, bolt); } catch { /* */ } });
+  const retry = (): void => {
+    clOpen = false;
+    if (clPing) clearInterval(clPing);
+    if (clSock !== sock) return;
+    if (!clTickAt || Date.now() - clTickAt > 15_000) {
+      if (!clErr) clErr = bolt ? "PolyBolt не отдаёт цены" : (haveKeys ? "RTDS не отвечает" : "RTDS не отдаёт цены (Polymarket его отключает). Задай CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE");
+      if (!bolt && haveKeys) clForceRtds = false; // пробуем снова PolyBolt
+    }
+    clRetry = setTimeout(connectCl, 2500);
+  };
+  sock.on("close", retry);
+  sock.on("error", () => { try { sock.close(); } catch { /* */ } });
+}
+// если поток завис (подключен, но тишина) — переподключаемся
+setInterval(() => {
+  if (!MOCK && clOpen && clTickAt && Date.now() - clTickAt > 20_000) { try { clSock?.close(); } catch { /* */ } }
+}, 5000);
+
+function clStatus(short: string): any {
+  const s = clS(short);
+  const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
+  return { mode: clMode || "—", ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000 };
+}
+
+function mockCl(): void {
+  const now = Date.now();
+  for (const c of COINS) {
+    const s = clS(c.short);
+    const base = MOCK_BASE[c.short] ?? 100;
+    if (s.candles.length === 0) {
+      let q = base;
+      const t0 = Math.floor(now / CL_TF) * CL_TF;
+      for (let i = 90; i >= 1; i--) {
+        const o = q, cc = o * (1 + (Math.random() - 0.5) * 0.004);
+        s.candles.push({ t: t0 - i * CL_TF, o, h: Math.max(o, cc) * (1 + Math.random() * 0.0015), l: Math.min(o, cc) * (1 - Math.random() * 0.0015), c: cc });
+        q = cc;
+      }
+      s.px = q;
+    }
+    clTick(c.short, (s.px ?? base) * (1 + (Math.random() - 0.5) * 0.0005), now);
+  }
+}
+
+interface PxClient { res: http.ServerResponse; short: string; ver: number; twT: number; lastSt: number }
+const pxClients = new Set<PxClient>();
+// каждые 40 мс отдаём всем открытым графикам то, что изменилось (свеча, цена, новые точки TWAP)
+setInterval(() => {
+  const now = Date.now();
+  for (const c of pxClients) {
+    try {
+      const s = clS(c.short);
+      const msg: any = {};
+      let any = false;
+      if (s.ver !== c.ver) {
+        c.ver = s.ver; any = true;
+        msg.cur = s.candles[s.candles.length - 1];
+        msg.prev = s.candles.length > 1 ? s.candles[s.candles.length - 2] : null;
+        msg.px = s.px; msg.ts = s.ts;
+        const nt: Array<[number, number]> = [];
+        for (let i = s.tw.length - 1; i >= 0 && s.tw[i][0] > c.twT; i--) nt.unshift(s.tw[i]);
+        if (nt.length) { msg.tw = nt; c.twT = nt[nt.length - 1][0]; }
+      }
+      if (now - c.lastSt > 1000) { c.lastSt = now; msg.st = clStatus(c.short); any = true; }
+      if (any) c.res.write("data: " + JSON.stringify(msg) + "\n\n");
+    } catch { pxClients.delete(c); }
+  }
+}, 40);
+
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
 
@@ -443,6 +662,11 @@ canvas{display:block;width:100%}
 .toast.show{opacity:1}
 canvas{user-select:none;-webkit-user-select:none}
 .tabs{display:inline-flex;gap:4px}
+.fin{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.finbig{font-size:20px}
+.charts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:8px}
+.charts canvas{height:340px}
+@media (max-width:900px){.charts{grid-template-columns:minmax(0,1fr)}}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -453,23 +677,29 @@ canvas{user-select:none;-webkit-user-select:none}
   <button class="btn" id="bDens">плотность ×4</button>
   <span class="seg"><button class="btn" id="bMinus">−</button><button class="btn" id="bPlus">+</button><span class="mut">шарики</span></span>
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
+  <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
   <button class="btn" id="theme">☾/☀</button>
 </div>
+<div class="fin" id="fin"><span class="mut">ФИНРЕЗ (бумага)</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div>
 <div class="grid">
   <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas><div class="foot"><div class="frow" id="chUp"></div><div class="frow" id="posUp"></div><div class="frow"><button class="btn sm" id="exitUp">Выйти (Д)</button><button class="btn sm" id="cancelUp">Снять лимитки (пробел)</button><span class="mut" id="hintUp"></span></div></div></div>
   <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas><div class="foot"><div class="frow" id="chDown"></div><div class="frow" id="posDown"></div><div class="frow"><button class="btn sm" id="exitDown">Выйти (Д)</button><button class="btn sm" id="cancelDown">Снять лимитки (пробел)</button><span class="mut" id="hintDown"></span></div></div></div>
   <div class="box tape"><h3><span class="tabs"><button class="btn sm on" id="tabT">Лента</button><button class="btn sm" id="tabJ">Мои сделки</button></span><span class="mut" id="tapesum"></span></h3><div class="tapebox" id="tape"></div></div>
 </div>
+<div class="charts">
+  <div class="box"><h3><span id="clT">Chainlink</span><span id="clS" class="mut"></span></h3><canvas id="cCl"></canvas></div>
+  <div class="box"><h3><span id="bnT">Binance</span><span id="bnS" class="mut"></span></h3><canvas id="cBn"></canvas></div>
+</div>
 <div class="toast" id="toast"></div>
-<div class="note">Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом.</div>
+<div class="note">Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
-var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4;
-var PRW=62,VOLW=118,PROWF=64,OW=58,DMULTS=[2.5,4,6,10];
+var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
+var PRW=62,VOLW=118,PROWF=64,OW=72,DMULTS=[2.5,4,6,10];
 var qs=new URLSearchParams(location.search),tk=qs.get("t")||"";
-try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light");if(sv.mode)mode=sv.mode;if(sv.bscale)bscale=sv.bscale;if(sv.pal)pal=sv.pal;if(sv.rowh)RH=sv.rowh;if(sv.prof===false)showProf=false;if(sv.dmult)dmult=sv.dmult}catch(e){}
+try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light");if(sv.mode)mode=sv.mode;if(sv.bscale)bscale=sv.bscale;if(sv.pal)pal=sv.pal;if(sv.rowh)RH=sv.rowh;if(sv.prof===false)showProf=false;if(sv.dmult)dmult=sv.dmult;if(sv.zone)zoneA=sv.zone}catch(e){}
 
 var PC={};
 function palette(){
@@ -505,7 +735,7 @@ clearAll();
 function esc(s){return String(s).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c]})}
 function el(id){return document.getElementById(id)}
 function pad(n){return String(n).padStart(2,"0")}
-function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,light:document.documentElement.classList.contains("light")}))}catch(e){}}
+function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,zone:zoneA,light:document.documentElement.classList.contains("light")}))}catch(e){}}
 function btn(label,on,fn){var b=document.createElement("button");b.className="btn"+(on?" on":"");b.textContent=label;b.onclick=fn;return b}
 function fmt(n,d){return Number(n).toFixed(d)}
 function k(n){n=Number(n);return n>=1000?(n/1000).toFixed(1)+"K":n.toFixed(n<10?1:0)}
@@ -514,7 +744,7 @@ function rrect(ctx,x,y,w,h,r){ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.a
 function ageTxt(ms){var s=Math.max(0,Math.round(ms/1000));return s<60?s+"с":Math.floor(s/60)+":"+pad(s%60)}
 
 function drawBtns(){
-  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;save();drawBtns();connect()}))});
+  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;save();drawBtns();connect();connectCl();connectBn()}))});
   var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;save();drawBtns();connect()}))});
   updBtns();
 }
@@ -536,6 +766,8 @@ el("bPlus").onclick=function(){bscale=Math.min(3,bscale*1.2);save()};
 el("bMinus").onclick=function(){bscale=Math.max(0.4,bscale/1.2);save()};
 el("bRp").onclick=function(){RH=Math.min(28,RH+2);save()};
 el("bRm").onclick=function(){RH=Math.max(10,RH-2);save()};
+el("bZp").onclick=function(){zoneA=Math.min(0.9,zoneA*1.25);save()};
+el("bZm").onclick=function(){zoneA=Math.max(0.08,zoneA/1.25);save()};
 ["Up","Down"].forEach(function(t){
   var c=V[t].c;
   c.addEventListener("wheel",function(e){e.preventDefault();auto=false;var d=e.deltaY>0?-2:2;["Up","Down"].forEach(function(x){V[x].cen+=d;V[x].tgt=V[x].cen});updBtns()},{passive:false});
@@ -873,8 +1105,10 @@ function draw(tok,dt){
   if(S&&pp&&pp.n!==0){
     var mk=pp.n>0?v.bb:v.ba,pnl=pp.n*(mk-pp.avg)/100,ya0=H/2-(pp.avg-v.cen)*RH,ym0=H/2-(mk-v.cen)*RH,zc=pnl>=0?"36,200,125":"240,70,85";
     var zt=Math.min(ya0,ym0),zh=Math.max(2,Math.abs(ya0-ym0));
-    ctx.fillStyle="rgba("+zc+",.10)";ctx.fillRect(0,zt,vx0,zh);
-    ctx.fillStyle="rgba("+zc+",.72)";ctx.fillRect(ox,zt,OW,zh);
+    ctx.fillStyle="rgba("+zc+","+(zoneA*0.55)+")";ctx.fillRect(0,zt,vx0,zh);
+    ctx.fillStyle="rgba("+zc+","+(zoneA*0.8)+")";ctx.fillRect(vx0,zt,prx-vx0,zh);
+    ctx.fillStyle="rgba("+zc+","+(zoneA*1.1)+")";ctx.fillRect(prx,zt,PRW,zh);
+    ctx.fillStyle="rgba("+zc+","+Math.min(0.92,zoneA*2.2)+")";ctx.fillRect(ox,zt,OW,zh);
     ctx.save();ctx.setLineDash([5,4]);ctx.strokeStyle="rgba("+zc+",.85)";ctx.beginPath();ctx.moveTo(0,ya0);ctx.lineTo(W,ya0);ctx.stroke();ctx.restore();
     ctx.fillStyle=pp.n>0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.beginPath();rrect(ctx,ox+2,ya0-RH/2+1,OW-4,RH-2,3);ctx.fill();
     ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle="#fff";ctx.textAlign="center";ctx.fillText((pp.n>0?"+":"-")+k(Math.abs(pp.n)),ox+OW/2,ya0);
@@ -949,8 +1183,213 @@ function frame(now){
   var target=mode==="tape"?Math.min(520,45+rateG*38):30;
   spd+=(target-spd)*(1-Math.exp(-dt/300));
   P+=spd*dt/1000;
-  draw("Up",dt);draw("Down",dt);
+  draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
   requestAnimationFrame(frame);
+}
+
+// ───── финрез сверху ─────
+var resetArm=0;
+function finUI(){
+  var S=PS(),un=0,i,r,cl=0,w=0,sum=0,best=0,worst=0;
+  if(S){["Up","Down"].forEach(function(t){var ps=S.pos[t],v=V[t];if(ps.n!==0&&v.have){var mk=ps.n>0?v.bb:v.ba;un+=ps.n*(mk-ps.avg)/100}})}
+  for(i=0;i<PAPER.log.length;i++){r=PAPER.log[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
+  var tot=PAPER.real+un;
+  el("fTot").className="finbig "+(tot>=0?"pos":"neg");el("fTot").textContent=money(tot);
+  el("fReal").innerHTML='реал <b class="'+(PAPER.real>=0?'pos':'neg')+'">'+money(PAPER.real)+'</b>';
+  el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
+  el("fStat").textContent="закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
+  el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
+}
+el("finReset").onclick=function(){
+  if(Date.now()<resetArm){PAPER.real=0;PAPER.log=[];resetArm=0;jDirty=true;psave();toast("Финрез обнулён")}
+  else resetArm=Date.now()+3000;
+};
+
+// ───── графики 5м: Chainlink (как считает Polymarket) и Binance ─────
+var CTF=300000,MOCKC=/*MOCK*/false,BASEP={BTC:50000,ETH:3000,SOL:150,XRP:2.4,DOGE:0.2},CSLOT=11;
+function mkCh(id){return{cv:el(id),c:[],tw:[],px:null,tickAt:0,wsAt:0,ok:false,y0:0,y1:0,have:false,hx:null,hy:null,st:null}}
+var CH={cl:mkCh("cCl"),bn:mkCh("cBn")};
+var clES=null,bnWS=null,bnTimer=null,bnPoll=null,bnHostI=0,bnGen=0;
+function candleAdd(arr,t,px){
+  var bt=Math.floor(t/CTF)*CTF,l=arr.length?arr[arr.length-1]:null;
+  if(!l||bt>l.t){arr.push({t:bt,o:px,h:px,l:px,c:px});if(arr.length>900)arr.shift()}
+  else if(bt===l.t){if(px>l.h)l.h=px;if(px<l.l)l.l=px;l.c=px}
+}
+// Chainlink идёт через сервер (SSE): он держит свечи и TWAP и шлёт каждое изменение сразу
+function connectCl(){
+  if(clES){clES.close();clES=null}
+  var ch=CH.cl;ch.c=[];ch.tw=[];ch.px=null;ch.have=false;ch.st=null;ch.tickAt=0;
+  clES=new EventSource("/api/px?sym="+coin+"&t="+encodeURIComponent(tk));
+  clES.onmessage=function(e){
+    var m,i;try{m=JSON.parse(e.data)}catch(x){return}
+    if(m.hist){ch.c=m.hist;ch.tw=m.tw||[]}
+    if(m.prev&&ch.c.length>1){var pv=ch.c[ch.c.length-2];if(pv&&pv.t===m.prev.t)ch.c[ch.c.length-2]=m.prev}
+    if(m.cur){
+      var l=ch.c.length?ch.c[ch.c.length-1]:null;
+      if(l&&l.t===m.cur.t)ch.c[ch.c.length-1]=m.cur;
+      else if(!l||m.cur.t>l.t){ch.c.push(m.cur);if(ch.c.length>900)ch.c.shift()}
+    }
+    if(m.tw&&!m.hist){for(i=0;i<m.tw.length;i++)ch.tw.push(m.tw[i]);if(ch.tw.length>2500)ch.tw.splice(0,ch.tw.length-2500)}
+    if(m.px)ch.px=m.px;
+    if(m.cur||m.hist)ch.tickAt=Date.now();
+    if(m.st)ch.st=m.st;
+  };
+  clES.onerror=function(){ch.st={ok:false,err:"нет связи с сервером"}};
+}
+// Binance идёт напрямую из браузера (WebSocket aggTrade — каждая сделка), история свечей по REST
+function connectBn(){
+  bnGen++;var gen=bnGen,ch=CH.bn;
+  if(bnWS){try{bnWS.onclose=null;bnWS.close()}catch(e){}bnWS=null}
+  if(bnTimer){clearInterval(bnTimer);bnTimer=null}
+  if(bnPoll){clearInterval(bnPoll);bnPoll=null}
+  ch.c=[];ch.px=null;ch.ok=false;ch.have=false;ch.wsAt=0;ch.tickAt=0;
+  if(MOCKC){mockBin(gen);return}
+  var sym=coin+"USDT",hosts=["https://api.binance.com","https://data-api.binance.vision"];
+  (function hist(i){
+    if(i>=hosts.length||gen!==bnGen)return;
+    fetch(hosts[i]+"/api/v3/klines?symbol="+sym+"&interval=5m&limit=240").then(function(r){return r.json()}).then(function(rows){
+      if(gen!==bnGen)return;
+      var h=rows.map(function(r){return{t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}});
+      var lastT=h.length?h[h.length-1].t:0;
+      var extra=ch.c.filter(function(x){return x.t>lastT});
+      ch.c=h.concat(extra);
+      if(!ch.px&&h.length)ch.px=h[h.length-1].c;
+    }).catch(function(){hist(i+1)});
+  })(0);
+  var wsHosts=["wss://stream.binance.com:9443/ws/","wss://data-stream.binance.vision/ws/"];
+  function open(){
+    if(gen!==bnGen)return;
+    var w=new WebSocket(wsHosts[bnHostI%wsHosts.length]+sym.toLowerCase()+"@aggTrade");bnWS=w;
+    w.onopen=function(){ch.ok=true};
+    w.onmessage=function(e){var d;try{d=JSON.parse(e.data)}catch(x){return}var p=+d.p;if(!(p>0))return;ch.wsAt=ch.tickAt=Date.now();ch.px=p;candleAdd(ch.c,d.T||Date.now(),p)};
+    w.onclose=function(){ch.ok=false;if(gen===bnGen){bnHostI++;setTimeout(open,1000)}};
+    w.onerror=function(){try{w.close()}catch(x){}};
+  }
+  open();
+  // запасной вариант: если WebSocket молчит — быстрый опрос цены
+  bnPoll=setInterval(function(){
+    if(gen!==bnGen||Date.now()-(ch.wsAt||0)<3000)return;
+    fetch(hosts[0]+"/api/v3/ticker/price?symbol="+sym).then(function(r){return r.json()}).then(function(j){
+      if(gen!==bnGen)return;var p=+j.price;if(p>0){ch.px=p;ch.tickAt=Date.now();candleAdd(ch.c,Date.now(),p)}
+    }).catch(function(){});
+  },600);
+}
+function mockBin(gen){
+  var ch=CH.bn,base=BASEP[coin]||100,t0=Math.floor(Date.now()/CTF)*CTF,q=base,i,arr=[];
+  for(i=120;i>=1;i--){var o=q,cc=o*(1+(Math.random()-0.5)*0.004);arr.push({t:t0-i*CTF,o:o,h:Math.max(o,cc)*(1+Math.random()*0.0015),l:Math.min(o,cc)*(1-Math.random()*0.0015),c:cc});q=cc}
+  arr.push({t:t0,o:q,h:q,l:q,c:q});ch.c=arr;ch.px=q;ch.ok=true;ch.wsAt=ch.tickAt=Date.now();
+  bnTimer=setInterval(function(){if(gen!==bnGen)return;var px=ch.px*(1+(Math.random()-0.5)*0.0006);ch.px=px;ch.wsAt=ch.tickAt=Date.now();candleAdd(ch.c,Date.now(),px)},80);
+}
+// итог окна: TWAP сейчас против цены-цели (TWAP на старте окна)
+function twInfo(){
+  var ch=CH.cl;if(!ch.tw.length||!ch.c.length)return null;
+  var t0=ch.c[ch.c.length-1].t,ptb=null,i;
+  for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){ptb=ch.tw[i][1];break}}
+  if(ptb===null)ptb=ch.tw[ch.tw.length-1][1];
+  var last=ch.tw[ch.tw.length-1][1];
+  return{ptb:ptb,last:last,diff:last-ptb,t0:t0};
+}
+function niceStep(r){var e=Math.pow(10,Math.floor(Math.log(r)/Math.LN10)),f=r/e;return (f<1.5?1:f<3.5?2:f<7.5?5:10)*e}
+function fmtP(p,ref){return p.toFixed(ref>=1000?2:(ref>=10?3:(ref>=1?4:5)))}
+function drawChart(kind,dt){
+  var ch=CH[kind],cv=ch.cv,W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelRatio||1,i;
+  if(!W||!H)return;
+  if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+  var ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+  var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
+  ctx.font="11px "+FAM;ctx.textBaseline="middle";
+  var arr=ch.c,cl0=1e18;
+  if(kind==="cl"){
+    // слева от первой живой свечи Chainlink — тусклая история Binance, чтобы график не был пустым
+    cl0=arr.length?arr[0].t:1e18;
+    var bc=CH.bn.c,pc=[];for(i=0;i<bc.length;i++)if(bc[i].t<cl0)pc.push(bc[i]);
+    arr=pc.concat(arr);
+  }
+  if(!arr.length){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("ждём данные…",10,20);return}
+  var AX=72,BH=20,TP=10,slot=CSLOT,plotW=W-AX,plotH=H-BH-TP,lastT=arr[arr.length-1].t;
+  var xl=function(t){return plotW-3*slot-(lastT-t)/CTF*slot};
+  var vis=[];for(i=0;i<arr.length;i++)if(xl(arr[i].t)>-slot)vis.push(arr[i]);
+  var m=vis.length,lo=1e18,hi=-1e18,tw=kind==="cl"?ch.tw:null,info=kind==="cl"?twInfo():null;
+  for(i=0;i<m;i++){if(vis[i].l<lo)lo=vis[i].l;if(vis[i].h>hi)hi=vis[i].h}
+  if(tw){var tL=vis[0].t;for(i=0;i<tw.length;i++)if(tw[i][0]>=tL){if(tw[i][1]<lo)lo=tw[i][1];if(tw[i][1]>hi)hi=tw[i][1]}}
+  if(ch.px){if(ch.px<lo)lo=ch.px;if(ch.px>hi)hi=ch.px}
+  var pd=(hi-lo)*0.12||hi*0.0005;lo-=pd;hi+=pd;
+  if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{var ez=1-Math.exp(-dt/140);ch.y0+=(lo-ch.y0)*ez;ch.y1+=(hi-ch.y1)*ez}
+  var y0=ch.y0,y1=ch.y1,yOf=function(p){return TP+(y1-p)/(y1-y0)*plotH};
+  // сетка цен
+  var step=niceStep((y1-y0)/5),gp=Math.ceil(y0/step)*step;
+  ctx.textAlign="left";
+  for(;gp<y1;gp+=step){var gy=yOf(gp);ctx.fillStyle=C.grid;ctx.fillRect(0,gy,plotW,1);ctx.fillStyle=C.mut;ctx.fillText(fmtP(gp,hi),plotW+6,gy)}
+  // время
+  ctx.textAlign="center";
+  for(i=0;i<m;i++){if(vis[i].t%1800000===0){var gx=xl(vis[i].t),d0=new Date(vis[i].t);ctx.fillStyle=C.grid;ctx.fillRect(gx,TP,1,plotH);ctx.fillStyle=C.mut;ctx.fillText(pad(d0.getHours())+":"+pad(d0.getMinutes()),gx,H-BH/2)}}
+  // текущее окно (то, что сейчас торгуется на Polymarket)
+  var xw=xl(lastT);ctx.fillStyle="rgba(255,255,255,.045)";ctx.fillRect(xw,TP,plotW-xw,plotH);
+  // свечи
+  var UP="#24c87d",DN="#f05064";
+  for(i=0;i<m;i++){
+    var k0=vis[i],cx=xl(k0.t)+slot/2,col=k0.c>=k0.o?UP:DN;
+    ctx.globalAlpha=(kind==="cl"&&k0.t<cl0)?0.35:1;ctx.fillStyle=col;
+    var yh=yOf(k0.h),yl=yOf(k0.l),yo=yOf(k0.o),yc=yOf(k0.c);
+    ctx.fillRect(Math.round(cx)-0.5,yh,1,Math.max(1,yl-yh));
+    ctx.fillRect(cx-slot*0.34,Math.min(yo,yc),slot*0.68,Math.max(1,Math.abs(yo-yc)));
+  }
+  ctx.globalAlpha=1;
+  // Chainlink: линия TWAP и цена-цель
+  if(tw&&tw.length){
+    ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
+    for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
+    ctx.stroke();
+    if(info){
+      var pyy=yOf(info.ptb);ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xw,pyy);ctx.lineTo(plotW,pyy);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle="#ff9a2e";ctx.fillRect(plotW,pyy-8,AX,16);ctx.fillStyle="#1a0f00";ctx.textAlign="left";ctx.fillText("PTB "+fmtP(info.ptb,hi),plotW+4,pyy);
+    }
+    ctx.restore();
+  }
+  var curK=vis[m-1];
+  if(kind==="bn"){var oy=yOf(curK.o);ctx.save();ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.beginPath();ctx.moveTo(xw,oy);ctx.lineTo(plotW,oy);ctx.stroke();ctx.restore()}
+  // текущая цена
+  if(ch.px){
+    var py=yOf(ch.px),upc=ch.px>=curK.o;
+    ctx.save();ctx.setLineDash([4,3]);ctx.strokeStyle=upc?UP:DN;ctx.beginPath();ctx.moveTo(0,py);ctx.lineTo(plotW,py);ctx.stroke();ctx.restore();
+    ctx.fillStyle=upc?UP:DN;ctx.fillRect(plotW,py-8,AX,16);ctx.fillStyle="#03140c";ctx.textAlign="left";ctx.font="bold 11px "+FAM;ctx.fillText(fmtP(ch.px,hi),plotW+4,py);ctx.font="11px "+FAM;
+  }
+  // легенда и «кто выигрывает сейчас»
+  ctx.textAlign="left";var ly=12;
+  if(kind==="cl"){
+    ctx.fillStyle="#f0c040";ctx.fillText("— TWAP 60с",8,ly);ctx.fillStyle="#ff9a2e";ctx.fillText("··· цена-цель (TWAP на старте окна)",92,ly);
+    if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText("сейчас: "+(up2?"UP":"DOWN")+"  "+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
+  }
+  // перекрестие
+  if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
+    var tt=lastT-((plotW-3*slot-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
+    for(i=0;i<m;i++)if(vis[i].t===bk){kc=vis[i];break}
+    ctx.fillStyle="rgba(255,255,255,.25)";ctx.fillRect(ch.hx,TP,1,plotH);ctx.fillRect(0,ch.hy,plotW,1);
+    var hp=y1-(ch.hy-TP)/plotH*(y1-y0);ctx.fillStyle="#3a4756";ctx.fillRect(plotW,ch.hy-8,AX,16);ctx.fillStyle="#fff";ctx.textAlign="left";ctx.fillText(fmtP(hp,hi),plotW+4,ch.hy);
+    if(kc){var dd=new Date(kc.t);ctx.fillStyle=C.tx;ctx.fillText(pad(dd.getHours())+":"+pad(dd.getMinutes())+"  O "+fmtP(kc.o,hi)+"  H "+fmtP(kc.h,hi)+"  L "+fmtP(kc.l,hi)+"  C "+fmtP(kc.c,hi),8,ly+16)}
+  }
+}
+["cl","bn"].forEach(function(k2){
+  var c=CH[k2].cv;
+  c.addEventListener("mousemove",function(e){CH[k2].hx=e.offsetX;CH[k2].hy=e.offsetY});
+  c.addEventListener("mouseleave",function(){CH[k2].hx=null;CH[k2].hy=null});
+  c.addEventListener("wheel",function(e){e.preventDefault();CSLOT=Math.max(5,Math.min(22,CSLOT+(e.deltaY>0?-1:1)))},{passive:false});
+});
+function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
+function chartUI(){
+  var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
+  el("clT").textContent="Chainlink "+coin+"/USD · как считает Polymarket";
+  el("bnT").textContent="Binance "+coin+"USDT";
+  if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
+  if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">TWAP−PTB '+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
+  if(st&&st.ok)h+='<span class="pos">● '+esc(st.mode)+'</span> <span class="mut">тик '+(a.tickAt?ageMs(now-a.tickAt):'—')+(st.twReal?' · TWAP реальный':' · TWAP расчётный')+'</span>';
+  else h+='<span class="neg">● '+esc((st&&st.err)||'нет данных')+'</span>';
+  el("clS").innerHTML=h;
+  var bs="";
+  if(b.px){bs='<b>'+fmtP(b.px,b.px)+'</b> ';if(a.px){var dl=a.px-b.px;bs+='<span class="mut">Chainlink−Binance '+(dl>=0?'+':'')+dl.toFixed(b.px>=100?2:4)+'</span> '}}
+  bs+=(b.ok&&now-b.wsAt<3000)?'<span class="pos">● WS</span>':'<span class="neg">● '+(now-b.tickAt<3000?'опрос':'нет связи')+'</span>';
+  bs+=' <span class="mut">тик '+(b.tickAt?ageMs(now-b.tickAt):'—')+'</span>';
+  el("bnS").innerHTML=bs;
 }
 
 // ───── шапка и лента (редко, 4 раза в секунду) ─────
@@ -975,10 +1414,10 @@ function ui(){
   }
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"});
   if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · бумага: "+money(PAPER.real);
-  footUI();
+  footUI();finUI();chartUI();
 }
 
-buildFoot();applyPal();drawBtns();connect();setInterval(ui,250);requestAnimationFrame(frame);
+buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
 // ───────────────────────── сервер ─────────────────────────
@@ -994,6 +1433,27 @@ const srv = http.createServer(async (req, res) => {
     if (url.pathname === "/api/markets") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify([...markets.values()].map((m) => ({ key: m.key, coin: m.short, w: m.w, closeMs: m.m.closeTimeMs }))));
+      return;
+    }
+    if (url.pathname === "/api/px") {
+      const short = (url.searchParams.get("sym") ?? "BTC").toUpperCase();
+      if (!CLS.some((c) => c.short === short)) { res.writeHead(400); res.end("bad sym"); return; }
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      res.write(": ok\n\n");
+      const s = clS(short);
+      const tw = s.tw.slice(-1800);
+      const cli: PxClient = { res, short, ver: s.ver, twT: tw.length ? tw[tw.length - 1][0] : 0, lastSt: Date.now() };
+      res.write("data: " + JSON.stringify({ hist: s.candles, tw, px: s.px, ts: s.ts, st: clStatus(short) }) + "\n\n");
+      pxClients.add(cli);
+      const stop = (): void => { pxClients.delete(cli); };
+      req.on("close", stop);
+      res.on("close", stop);
+      res.on("error", stop);
       return;
     }
     if (url.pathname === "/api/stream") {
@@ -1015,7 +1475,7 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    res.end(PAGE);
+    res.end(PAGE.replace("/*MOCK*/false", MOCK ? "true" : "false"));
   } catch (e) {
     try {
       res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
@@ -1032,6 +1492,8 @@ srv.listen(PORT, "0.0.0.0", () => {
 });
 await refreshMarkets();
 connectWs();
+connectCl();
 console.log(`[dom] рынков найдено: ${markets.size}`);
 setInterval(() => { void refreshMarkets().then(() => { connectWs(); prune(); }); }, 10_000);
 if (MOCK) setInterval(mockStep, 100);
+if (MOCK) setInterval(mockCl, 120);
