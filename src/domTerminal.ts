@@ -414,6 +414,35 @@ function clTw(short: string, v: number, tms: number): void {
   pushTw(s, tms, v);
   s.ver++;
 }
+let pmAt = 0, cbAt = 0, cbSock: WebSocket | null = null;
+const CB_MAP = new Map(COINS.map((c) => [c.short + "-USD", c.short] as [string, string]));
+function clTickPm(short: string, px: number, tms: number): void { pmAt = Date.now(); clTick(short, px, tms); }
+/** Запасной источник цен: если Polymarket не отдаёт Chainlink (нужны API-ключи / поток отключён), берём Coinbase USD — он очень близок к Chainlink. */
+function connectCb(): void {
+  if (MOCK) return;
+  const sock = new WebSocket("wss://ws-feed.exchange.coinbase.com");
+  cbSock = sock;
+  let ping: NodeJS.Timeout | null = null;
+  sock.on("open", () => {
+    sock.send(JSON.stringify({ type: "subscribe", product_ids: [...CB_MAP.keys()], channels: ["ticker"] }));
+    console.log("[dom] Coinbase (запасная цена для графика): подключено");
+  });
+  sock.on("message", (d) => {
+    try {
+      const j = JSON.parse(d.toString());
+      if (j.type !== "ticker") return;
+      const short = CB_MAP.get(String(j.product_id));
+      if (!short) return;
+      cbAt = Date.now();
+      if (Date.now() - pmAt < 10_000) return; // Polymarket жив — он главнее
+      clTick(short, Number(j.price), Date.parse(j.time));
+    } catch { /* */ }
+  });
+  const retry = (): void => { if (ping) clearInterval(ping); if (cbSock === sock) setTimeout(connectCb, 3000); };
+  ping = setInterval(() => { if (Date.now() - cbAt > 30_000) { try { sock.close(); } catch { /* */ } } }, 10_000);
+  sock.on("close", retry);
+  sock.on("error", () => { try { sock.close(); } catch { /* */ } });
+}
 function feedPts(short: string, p: any, fn: (s: string, v: number, t: number) => void): void {
   if (Array.isArray(p.data)) {
     const d = [...p.data].sort((x: any, y: any) => Number(x.timestamp) - Number(y.timestamp));
@@ -448,14 +477,14 @@ function handleCl(raw: string, sock: WebSocket, bolt: boolean): void {
       if (!p || Array.isArray(p)) continue;
       const short = BOLT_MAP.get(String(p.symbol ?? "").toLowerCase());
       if (!short) continue;
-      if (m.channel === "price.crypto") feedPts(short, p, clTick);
+      if (m.channel === "price.crypto") feedPts(short, p, clTickPm);
       else if (m.channel === "price.crypto.twap") feedPts(short, p, clTw);
     } else {
       const p = m.payload;
       if (!p) continue;
       const short = RTDS_MAP.get(String(p.symbol ?? "").toLowerCase());
       if (!short) continue;
-      if (m.topic === "crypto_prices_chainlink") feedPts(short, p, clTick);
+      if (m.topic === "crypto_prices_chainlink") feedPts(short, p, clTickPm);
       else if (m.topic === "crypto_prices_twap_sixty") feedPts(short, p, clTw);
     }
   }
@@ -506,7 +535,8 @@ setInterval(() => {
 function clStatus(short: string): any {
   const s = clS(short);
   const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
-  return { mode: clMode || "—", ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000 };
+  const viaCb = !MOCK && Date.now() - pmAt > 10_000 && Date.now() - cbAt < 10_000;
+  return { mode: viaCb ? "Coinbase USD (замена Chainlink)" : (clMode || "—"), ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000 };
 }
 
 function mockCl(): void {
@@ -634,8 +664,7 @@ body{padding:8px 12px}
 .sp{flex:1}.mut{color:var(--mut)}.upl{color:var(--upc)}.dnl{color:var(--dnc)}.pos{color:var(--pos)}.neg{color:var(--neg)}
 .head{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
 .head b{font-size:14px}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 320px;gap:8px;align-items:start}
-@media (max-width:1150px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.tape{grid-column:1 / -1}}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
 @media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .box h3{margin:0;padding:5px 10px;font-size:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
@@ -664,9 +693,11 @@ canvas{user-select:none;-webkit-user-select:none}
 .tabs{display:inline-flex;gap:4px}
 .fin{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
 .finbig{font-size:20px}
-.charts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:8px}
-.charts canvas{height:340px}
-@media (max-width:900px){.charts{grid-template-columns:minmax(0,1fr)}}
+.charts{display:grid;grid-template-columns:minmax(0,var(--cwa,1fr)) 8px minmax(0,var(--cwb,1fr));margin-top:8px}
+.charts canvas{height:var(--chh,340px)}
+.vsp{cursor:col-resize;position:relative}.vsp:hover,.vsp.drag{background:var(--acc);opacity:.5}
+.rsz{height:10px;margin-top:2px;cursor:row-resize;border-radius:4px;position:relative}.rsz:after{content:'';position:absolute;left:50%;top:3px;width:60px;height:3px;margin-left:-30px;border-radius:2px;background:var(--line)}.rsz:hover:after,.rsz.drag:after{background:var(--acc)}
+@media (max-width:900px){.charts{grid-template-columns:minmax(0,1fr)}.vsp{display:none}}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -686,14 +717,16 @@ canvas{user-select:none;-webkit-user-select:none}
 <div class="grid">
   <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas><div class="foot"><div class="frow" id="chUp"></div><div class="frow" id="posUp"></div><div class="frow"><button class="btn sm" id="exitUp">Выйти (Д)</button><button class="btn sm" id="cancelUp">Снять лимитки (пробел)</button><span class="mut" id="hintUp"></span></div></div></div>
   <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas><div class="foot"><div class="frow" id="chDown"></div><div class="frow" id="posDown"></div><div class="frow"><button class="btn sm" id="exitDown">Выйти (Д)</button><button class="btn sm" id="cancelDown">Снять лимитки (пробел)</button><span class="mut" id="hintDown"></span></div></div></div>
-  <div class="box tape"><h3><span class="tabs"><button class="btn sm on" id="tabT">Лента</button><button class="btn sm" id="tabJ">Мои сделки</button></span><span class="mut" id="tapesum"></span></h3><div class="tapebox" id="tape"></div></div>
+  <div hidden><span id="tabT"></span><span id="tabJ"></span><span id="tapesum"></span><div id="tape"></div></div>
 </div>
-<div class="charts">
+<div class="charts" id="charts">
   <div class="box"><h3><span id="clT">Chainlink</span><span id="clS" class="mut"></span></h3><canvas id="cCl"></canvas></div>
+  <div class="vsp" id="vsp" title="тяни — меняй ширину графиков"></div>
   <div class="box"><h3><span id="bnT">Binance</span><span id="bnS" class="mut"></span></h3><canvas id="cBn"></canvas></div>
 </div>
+<div class="rsz" id="rsz" title="тяни — меняй высоту графиков"></div>
 <div class="toast" id="toast"></div>
-<div class="note">Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
+<div class="note">Левый Shift — вернуть центр обоих стаканов. Графики: тяни полоску под ними (высота) или перегородку между ними (ширина), двойной клик по полоске — сброс. Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
 var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
@@ -900,8 +933,6 @@ function buildFoot(){
     el("exit"+t).onclick=function(){exitPos([t])};
     el("cancel"+t).onclick=function(){cancelTok([t])};
   });
-  el("tabT").onclick=function(){tabJ=false;tapeDirty=true;el("tabT").className="btn sm on";el("tabJ").className="btn sm"};
-  el("tabJ").onclick=function(){tabJ=true;jDirty=true;el("tabJ").className="btn sm on";el("tabT").className="btn sm"};
   syncSize();
 }
 function footUI(){
@@ -933,6 +964,7 @@ document.addEventListener("keydown",function(e){
   var kk=(e.key||"").toLowerCase();
   if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
   if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"]);return}
+  if(e.code==="ShiftLeft"){if(!e.repeat)recenter();return}
   if(e.code==="KeyC")recenter();
 });
 document.addEventListener("keyup",function(e){if(e.code==="Space")e.preventDefault()});
@@ -1404,8 +1436,7 @@ function ui(){
   }
   var vv={Up:[0,0],Down:[0,0]};
   for(i=0;i<tape.length;i++){t=tape[i];if(now-t.t<=60000)vv[t.tok][t.side==="BUY"?0:1]+=t.px*t.sz}
-  if(!tabJ)el("tapesum").textContent="60с: Up К $"+k(vv.Up[0])+" П $"+k(vv.Up[1])+" · Down К $"+k(vv.Down[0])+" П $"+k(vv.Down[1]);
-  if(!tabJ&&tapeDirty){
+  if(false){
     tapeDirty=false;var th="",mx=1,rows=Math.min(tape.length,160);
     for(i=0;i<rows;i++)if(tape[i].sz>mx)mx=tape[i].sz;
     for(i=0;i<rows;i++){t=tape[i];var u=t.px*t.sz,bg=u>=100?"big2":(u>=25?"big1":""),w=Math.max(3,Math.min(100,Math.sqrt(t.sz/mx)*100)),cc=t.side==="BUY"?C.buy:C.sell;
@@ -1417,6 +1448,25 @@ function ui(){
   footUI();finUI();chartUI();
 }
 
+// ───── размер графиков руками: тяни полоску снизу (высота) и перегородку между ними (ширина) ─────
+(function(){
+  var root=document.documentElement.style,box=el("charts"),H=340,R=0.5;
+  try{var z=JSON.parse(localStorage.getItem("chartSize")||"{}");if(z.h>=120&&z.h<=1200)H=z.h;if(z.r>=0.15&&z.r<=0.85)R=z.r}catch(e){}
+  function apply(){root.setProperty("--chh",H+"px");root.setProperty("--cwa",(R*2).toFixed(3)+"fr");root.setProperty("--cwb",((1-R)*2).toFixed(3)+"fr")}
+  function keep(){try{localStorage.setItem("chartSize",JSON.stringify({h:H,r:R}))}catch(e){}}
+  function drag(h,move){
+    h.addEventListener("pointerdown",function(e){
+      e.preventDefault();h.setPointerCapture(e.pointerId);h.classList.add("drag");
+      var mv=function(ev){move(ev)};
+      var up=function(){h.classList.remove("drag");h.removeEventListener("pointermove",mv);h.removeEventListener("pointerup",up);keep()};
+      h.addEventListener("pointermove",mv);h.addEventListener("pointerup",up);
+    });
+  }
+  drag(el("rsz"),function(ev){var top=box.getBoundingClientRect().top;H=Math.max(120,Math.min(1200,Math.round(ev.clientY-top-30)));apply()});
+  drag(el("vsp"),function(ev){var b=box.getBoundingClientRect();R=Math.max(0.15,Math.min(0.85,(ev.clientX-b.left)/b.width));apply()});
+  el("rsz").ondblclick=function(){H=340;R=0.5;apply();keep()};
+  apply();
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
@@ -1493,6 +1543,7 @@ srv.listen(PORT, "0.0.0.0", () => {
 await refreshMarkets();
 connectWs();
 connectCl();
+connectCb();
 console.log(`[dom] рынков найдено: ${markets.size}`);
 setInterval(() => { void refreshMarkets().then(() => { connectWs(); prune(); }); }, 10_000);
 if (MOCK) setInterval(mockStep, 100);
