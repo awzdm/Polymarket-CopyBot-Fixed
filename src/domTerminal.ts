@@ -6,7 +6,7 @@
  * Вернуть бота: поставить прежнюю команду запуска (в package.json она называется "start").
  *
  * Переменные (необязательно):
- *   PORT       — порт (Railway задаёат сам)
+ *   PORT       — порт (Railway задаёт сам)
  *   DOM_TOKEN  — если задать, страница открывается только по ссылке  https://<домен>/?t=<DOM_TOKEN>
  *   DOM_MOCK=1 — тестовый режим с выдуманными данными (для проверки внешнего вида без Polymarket)
  */
@@ -253,38 +253,30 @@ const PAGE = String.raw`<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Терминал Polymarket</title>
 <style>
-:root{--bg:#0d1117;--panel:#141a22;--line:#222c38;--tx:#d6dde6;--mut:#7d8a99;--g:#1f9d63;--gb:#12392a;--r:#d2455a;--rb:#43202a;--y:#e0b341;--acc:#4da3ff}
-@media (prefers-color-scheme: light){:root:not([data-force]){--bg:#f4f6f8;--panel:#fff;--line:#d8dee6;--tx:#1b2430;--mut:#6a7787;--g:#12804e;--gb:#cdeedd;--r:#c0283f;--rb:#f6d3da;--y:#a87800;--acc:#1a6fd0}}
-*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-body{padding:10px 16px}
-.top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:8px}
-.btn{background:var(--panel);border:1px solid var(--line);color:var(--tx);padding:5px 11px;border-radius:6px;cursor:pointer;font:inherit}
+:root{--bg:#0b1016;--panel:#10161d;--line:#1d2733;--tx:#d6dde6;--mut:#6f7c8b;--g:#24c87d;--r:#f05064;--y:#e0b341;--acc:#3f8fe8}
+:root.light{--bg:#eef1f5;--panel:#fff;--line:#d9e0e8;--tx:#1b2430;--mut:#7a8794;--g:#0d8a52;--r:#c0283f;--y:#a87800;--acc:#1a6fd0}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--tx);font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+body{padding:8px 12px}
+.top{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:6px}
+.btn{background:var(--panel);border:1px solid var(--line);color:var(--tx);padding:4px 10px;border-radius:5px;cursor:pointer;font:inherit}
 .btn.on{background:var(--acc);border-color:var(--acc);color:#fff}
-.sp{flex:1}
-.head{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline;margin-bottom:8px;padding:8px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
-.head b{font-size:15px}.mut{color:var(--mut)}.up{color:var(--g)}.dn{color:var(--r)}
-.grid{display:grid;grid-template-columns:1fr 1fr 360px;gap:10px;align-items:start}
-@media (max-width:1100px){.grid{grid-template-columns:1fr 1fr}.tape{grid-column:1 / -1}}
-@media (max-width:700px){.grid{grid-template-columns:1fr}}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.box h3{margin:0;padding:7px 10px;font-size:13px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
-.scroll{height:calc(100vh - 150px);min-height:360px;overflow:auto}
-table{border-collapse:collapse;width:100%}
-th{position:sticky;top:0;background:var(--panel);color:var(--mut);font-weight:400;text-align:right;padding:3px 6px;border-bottom:1px solid var(--line);z-index:5}
-td{padding:1px 6px;text-align:right;white-space:nowrap;position:relative}
-td.p{text-align:left;color:var(--mut);width:46px}
-tr.best td.p{color:var(--tx);font-weight:700}
-tr.last td.p::after{content:" ◄";color:var(--y)}
-.bar{position:absolute;top:1px;bottom:1px;right:0;opacity:.9;z-index:0}
-.bar.b{background:var(--gb)}.bar.a{background:var(--rb)}
-td span{position:relative;z-index:1}
-.tr{display:flex;gap:8px;align-items:center;padding:2px 8px;border-bottom:1px solid var(--line)}
-.tr .t{color:var(--mut);width:62px}.tr .px{width:42px;text-align:right}.tr .sz{width:78px;text-align:right}.tr .usd{width:64px;text-align:right}
-.chip{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;width:44px;text-align:center}
-.chip.Up{background:var(--gb);color:var(--g)}.chip.Down{background:var(--rb);color:var(--r)}
+.sp{flex:1}.mut{color:var(--mut)}.up{color:var(--g)}.dn{color:var(--r)}
+.head{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.head b{font-size:14px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 300px;gap:8px;align-items:start}
+@media (max-width:1150px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.tape{grid-column:1 / -1}}
+@media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.box h3{margin:0;padding:5px 10px;font-size:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+canvas{display:block;width:100%}
+.tapebox{height:calc(100vh - 150px);min-height:300px;overflow:auto}
+.tr{display:flex;gap:6px;align-items:center;padding:2px 8px;border-bottom:1px solid var(--line)}
+.tr .t{color:var(--mut);width:58px}.tr .px{width:34px;text-align:right}.tr .sz{width:54px;text-align:right}.tr .usd{width:50px;text-align:right}
+.chip{display:inline-block;border-radius:8px;font-size:10px;width:38px;text-align:center}
+.chip.Up{background:rgba(36,200,125,.18);color:var(--g)}.chip.Down{background:rgba(240,80,100,.18);color:var(--r)}
 .buy{color:var(--g)}.sell{color:var(--r)}
 .big1{background:rgba(224,179,65,.10)}.big2{background:rgba(224,179,65,.22);font-weight:700}
-.note{padding:6px 10px;color:var(--mut);font-size:12px}
+.note{padding:6px 10px;color:var(--mut);font-size:11px}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -293,72 +285,93 @@ td span{position:relative;z-index:1}
 </div>
 <div class="head" id="head">Загрузка…</div>
 <div class="grid">
-  <div class="box"><h3><span class="up">▲ UP</span><span class="mut" id="upsum"></span></h3><div class="scroll" id="sUp"><table id="tUp"></table></div></div>
-  <div class="box"><h3><span class="dn">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><div class="scroll" id="sDn"><table id="tDn"></table></div></div>
-  <div class="box tape"><h3><span>Лента сделок</span><span class="mut" id="tapesum"></span></h3><div class="scroll" id="tape"></div></div>
+  <div class="box"><h3><span class="up">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas></div>
+  <div class="box"><h3><span class="dn">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas></div>
+  <div class="box tape"><h3><span>Лента сделок</span><span class="mut" id="tapesum"></span></h3><div class="tapebox" id="tape"></div></div>
 </div>
-<div class="note">Стакан: зелёное — заявки на покупку, красное — на продажу (в акциях). Колонка «сделки» — объём, который реально прошёл по цене с начала окна (В = покупки, П = продажи, в $). Жёлтые строки в ленте — крупные сделки (от $25 и от $100).</div>
+<div class="note">Как в терминале: сверху заявки на продажу (красные), снизу на покупку (зелёные), между ними спред. Слева от цен летят сделки шариками: зелёный — купили по рынку, красный — продали; размер шарика = объём в $. Цены без заявок остаются пустыми.</div>
 <script>
-var COINS=["BTC","ETH","SOL","XRP","DOGE"],coin="BTC",win=5,first=true,lastKey="";
+var COINS=["BTC","ETH","SOL","XRP","DOGE"],coin="BTC",win=5;
+var RH=17,LADW=178,PRW=46,WINMS=90000;
 var qs=new URLSearchParams(location.search),tk=qs.get("t")||"";
-try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win}catch(e){}
+var S=null,skew=0;
+var views={Up:{c:document.getElementById("cUp"),hi:null,key:""},Down:{c:document.getElementById("cDn"),hi:null,key:""}};
+try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light")}catch(e){}
 function esc(s){return String(s).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c]})}
+function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,light:document.documentElement.classList.contains("light")}))}catch(e){}}
 function btn(label,on,fn){var b=document.createElement("button");b.className="btn"+(on?" on":"");b.textContent=label;b.onclick=fn;return b}
-function drawBtns(){var c=document.getElementById("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;first=true;save();drawBtns();tick()}))});
- var w=document.getElementById("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;first=true;save();drawBtns();tick()}))})}
-function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win}))}catch(e){}}
-document.getElementById("theme").onclick=function(){var d=document.documentElement;if(d.getAttribute("data-force")){d.removeAttribute("data-force")}else{d.setAttribute("data-force","1")}};
+function drawBtns(){var c=document.getElementById("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;views.Up.hi=null;views.Down.hi=null;save();drawBtns();tick()}))});
+ var w=document.getElementById("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;views.Up.hi=null;views.Down.hi=null;save();drawBtns();tick()}))})}
+document.getElementById("theme").onclick=function(){document.documentElement.classList.toggle("light");save()};
 function fmt(n,d){return Number(n).toFixed(d)}
 function k(n){n=Number(n);return n>=1000?(n/1000).toFixed(1)+"K":n.toFixed(n<10?1:0)}
 function cents(p){return Math.round(p*100)}
-function ladder(el,book,trs,tokName,lastPx){
-  var bid={},ask={},tb={},ts={},mx=1,i;
-  if(!book){el.innerHTML='<tr><td>нет данных стакана</td></tr>';return}
-  book.bids.forEach(function(l){var c=cents(l[0]);bid[c]=(bid[c]||0)+l[1]});
-  book.asks.forEach(function(l){var c=cents(l[0]);ask[c]=(ask[c]||0)+l[1]});
-  trs.forEach(function(t){if(t.tok!==tokName)return;var c=cents(t.px),u=t.px*t.sz;if(t.side==="BUY")tb[c]=(tb[c]||0)+u;else ts[c]=(ts[c]||0)+u});
-  for(i=1;i<=99;i++){mx=Math.max(mx,bid[i]||0,ask[i]||0)}
-  var bb=book.bids.length?cents(book.bids[0][0]):0,ba=book.asks.length?cents(book.asks[0][0]):100,lc=lastPx?cents(lastPx):-1;
-  var h='<tr><th style="text-align:left">¢</th><th>покупка</th><th>продажа</th><th>сделки В / П $</th></tr>';
-  for(i=99;i>=1;i--){
-    var cls=(i===bb||i===ba?"best ":"")+(i===lc?"last":"");
-    var bw=bid[i]?Math.max(2,Math.round(bid[i]/mx*100)):0,aw=ask[i]?Math.max(2,Math.round(ask[i]/mx*100)):0;
-    h+='<tr class="'+cls+'"><td class="p">'+i+'</td>'+
-      '<td>'+(bid[i]?'<div class="bar b" style="width:'+bw+'%"></div><span>'+k(bid[i])+'</span>':'')+'</td>'+
-      '<td>'+(ask[i]?'<div class="bar a" style="width:'+aw+'%"></div><span>'+k(ask[i])+'</span>':'')+'</td>'+
-      '<td>'+((tb[i]||ts[i])?'<span class="buy">'+k(tb[i]||0)+'</span> / <span class="sell">'+k(ts[i]||0)+'</span>':'')+'</td></tr>';
-  }
-  el.innerHTML=h;
-  return {bb:bb,ba:ba};
-}
-function centerOn(id,c){var s=document.getElementById(id),row=s.querySelectorAll("tr")[100-c];if(row)s.scrollTop=row.offsetTop-s.clientHeight/2}
 function hms(t){var d=new Date(t);return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")+":"+String(d.getSeconds()).padStart(2,"0")}
+function cols(){var l=document.documentElement.classList.contains("light");
+ return l?{bg:"#ffffff",alt:"#f6f8fa",grid:"#e3e8ee",tx:"#1b2430",mut:"#8a96a3",ask:"#f4c2cb",bid:"#bfe7d2",askT:"#8f1c2e",bidT:"#0b5d38",buy:"13,138,82",sell:"192,40,63",sp:"#a87800"}
+   :{bg:"#10161d",alt:"#121a22",grid:"#1c2733",tx:"#d6dde6",mut:"#6f7c8b",ask:"#5a2330",bid:"#17432f",askT:"#ff9aa9",bidT:"#74e6ad",buy:"36,200,125",sell:"240,80,100",sp:"#e0b341"}}
+function draw(tok){
+  var v=views[tok],c=v.c;if(!S||!S.books)return;
+  var book=tok==="Up"?S.books.up:S.books.down;
+  var W=c.parentNode.clientWidth,avail=Math.max(380,window.innerHeight-205),rows=Math.max(15,Math.floor(avail/RH)),H=rows*RH,dpr=window.devicePixelRatio||1;
+  if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);c.style.height=H+"px"}
+  var ctx=c.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
+  var C=cols();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
+  if(!book){ctx.fillStyle=C.mut;ctx.font="12px monospace";ctx.fillText("нет данных стакана",10,20);return}
+  var bid={},ask={},i,mx=1;
+  book.bids.forEach(function(l){var q=cents(l[0]);bid[q]=(bid[q]||0)+l[1]});
+  book.asks.forEach(function(l){var q=cents(l[0]);ask[q]=(ask[q]||0)+l[1]});
+  var bb=book.bids.length?cents(book.bids[0][0]):0,ba=book.asks.length?cents(book.asks[0][0]):100;
+  var mid=(bb+ba)/2;
+  if(v.hi===null||mid>v.hi-rows*0.3||mid<v.hi-rows*0.7){v.hi=Math.round(mid+rows/2)}
+  var hi=Math.min(99,Math.max(rows,v.hi));v.hi=hi;var lo=hi-rows+1;
+  for(i=lo;i<=hi;i++){mx=Math.max(mx,bid[i]||0,ask[i]||0)}
+  var bubW=W-LADW,px0=bubW,vx0=bubW+PRW,vw=LADW-PRW-4;
+  var now=Date.now()+skew;
+  ctx.font="11px ui-monospace,Menlo,Consolas,monospace";ctx.textBaseline="middle";
+  for(i=0;i<rows;i++){
+    var q=hi-i,y=i*RH;
+    if(q%5===0){ctx.fillStyle=C.grid;ctx.fillRect(0,y+RH-1,W,1)}else if(i%2){ctx.fillStyle=C.alt;ctx.fillRect(0,y,W,RH)}
+    ctx.fillStyle=C.mut;ctx.textAlign="right";ctx.fillText(String(q),px0+PRW-6,y+RH/2);
+    var isAsk=ask[q]>0&&q>=ba,isBid=bid[q]>0&&q<=bb;
+    if(isAsk||isBid){var s2=isAsk?ask[q]:bid[q],bw=Math.max(2,s2/mx*vw);
+      ctx.fillStyle=isAsk?C.ask:C.bid;ctx.fillRect(vx0,y+1,bw,RH-2);
+      ctx.fillStyle=isAsk?C.askT:C.bidT;ctx.textAlign="left";ctx.fillText(k(s2),vx0+4,y+RH/2)}
+    if(q===ba||q===bb){ctx.fillStyle=C.tx;ctx.textAlign="right";ctx.fillText(String(q),px0+PRW-6,y+RH/2)}
+  }
+  var ys=(hi-ba)*RH+RH,yb=(hi-bb)*RH;ctx.fillStyle=C.sp;ctx.globalAlpha=.55;ctx.fillRect(0,ys-0.5,W,1);if(yb>ys){ctx.fillRect(0,yb-0.5,W,1)}ctx.globalAlpha=1;
+  ctx.fillStyle=C.grid;ctx.fillRect(px0,0,1,H);
+  for(var tt=15;tt<WINMS/1000;tt+=15){var gx=bubW-tt*1000/WINMS*bubW;ctx.fillStyle=C.grid;ctx.fillRect(gx,0,1,H);ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("-"+tt+"с",gx+3,H-7)}
+  S.trades.forEach(function(t){
+    if(t.tok!==tok)return;var age=now-t.t;if(age<0)age=0;if(age>WINMS)return;
+    var q=cents(t.px);if(q<lo||q>hi)return;
+    var u=t.px*t.sz,r=Math.min(RH*0.95,Math.max(3,2.5+Math.sqrt(u)*0.75)),x=bubW-age/WINMS*bubW,y=(hi-q)*RH+RH/2,col=t.side==="BUY"?C.buy:C.sell,al=1-0.7*age/WINMS;
+    ctx.beginPath();ctx.arc(x,y,r,0,6.2832);ctx.fillStyle="rgba("+col+","+(0.55*al)+")";ctx.fill();ctx.lineWidth=1;ctx.strokeStyle="rgba("+col+","+al+")";ctx.stroke();
+    if(r>=9){ctx.fillStyle="rgba(255,255,255,"+al+")";ctx.textAlign="center";ctx.fillText(k(u),x,y+0.5)}
+  });
+  document.getElementById(tok==="Up"?"upsum":"dnsum").textContent="bid "+bb+" · ask "+ba+" · спред "+(ba-bb)+"¢";
+}
+function frame(){draw("Up");draw("Down");setTimeout(function(){requestAnimationFrame(frame)},60)}
 function tick(){
   fetch("/api/state?key="+coin+"|"+win+"&t="+encodeURIComponent(tk)).then(function(r){return r.json()}).then(function(s){
     if(!s.ok){document.getElementById("head").textContent=s.error||"нет данных";return}
+    S=s;skew=s.now-Date.now();
     var m=s.market,left=Math.max(0,Math.round((m.closeMs-s.now)/1000));
     var pct=(s.bin&&s.bin.px&&s.bin.open)?(s.bin.px/s.bin.open-1)*100:null;
     document.getElementById("head").innerHTML='<b>'+esc(m.title)+'</b>'+
       '<span>до конца <b>'+Math.floor(left/60)+':'+String(left%60).padStart(2,"0")+'</b></span>'+
       '<span>Binance '+esc(m.coin)+' <b>'+(s.bin&&s.bin.px?fmt(s.bin.px,s.bin.px<10?4:2):'—')+'</b>'+(pct===null?'':' <b class="'+(pct>=0?'up':'dn')+'">'+(pct>=0?'+':'')+fmt(pct,3)+'%</b> <span class="mut">от открытия окна</span>')+'</span>';
-    var lastUp=0,lastDn=0;
-    s.trades.forEach(function(t){if(t.tok==="Up"&&!lastUp)lastUp=t.px;if(t.tok==="Down"&&!lastDn)lastDn=t.px});
-    var a=ladder(document.getElementById("tUp"),s.books.up,s.trades,"Up",lastUp);
-    var b=ladder(document.getElementById("tDn"),s.books.down,s.trades,"Down",lastDn);
-    var key=coin+"|"+win+"|"+m.openMs;
-    if(first||key!==lastKey){if(a)centerOn("sUp",Math.round((a.bb+a.ba)/2));if(b)centerOn("sDn",Math.round((b.bb+b.ba)/2));first=false;lastKey=key}
-    document.getElementById("upsum").textContent=a?("bid "+a.bb+" / ask "+a.ba):"";
-    document.getElementById("dnsum").textContent=b?("bid "+b.bb+" / ask "+b.ba):"";
+    var key=coin+"|"+win+"|"+m.openMs;if(views.Up.key!==key){views.Up.key=key;views.Up.hi=null;views.Down.hi=null}
     var now=s.now,v={Up:[0,0],Down:[0,0]};
     s.trades.forEach(function(t){if(now-t.t<=60000){v[t.tok][t.side==="BUY"?0:1]+=t.px*t.sz}});
-    document.getElementById("tapesum").textContent="60с: Up В $"+k(v.Up[0])+" / П $"+k(v.Up[1])+" · Down В $"+k(v.Down[0])+" / П $"+k(v.Down[1]);
+    document.getElementById("tapesum").textContent="60с: Up В $"+k(v.Up[0])+" П $"+k(v.Up[1])+" · Down В $"+k(v.Down[0])+" П $"+k(v.Down[1]);
     var th="";s.trades.slice(0,160).forEach(function(t){var u=t.px*t.sz,bg=u>=100?"big2":(u>=25?"big1":"");
-      th+='<div class="tr '+bg+'"><span class="t">'+hms(t.t)+'</span><span class="chip '+t.tok+'">'+t.tok+'</span><span class="'+(t.side==="BUY"?"buy":"sell")+'">'+(t.side==="BUY"?"КУПИЛИ":"ПРОДАЛИ")+'</span><span class="px">'+cents(t.px)+'¢</span><span class="sz">'+k(t.sz)+' акц</span><span class="usd">$'+k(u)+'</span></div>'});
+      th+='<div class="tr '+bg+'"><span class="t">'+hms(t.t)+'</span><span class="chip '+t.tok+'">'+t.tok+'</span><span class="'+(t.side==="BUY"?"buy":"sell")+'">'+(t.side==="BUY"?"КУП":"ПРОД")+'</span><span class="px">'+cents(t.px)+'¢</span><span class="sz">'+k(t.sz)+'</span><span class="usd">$'+k(u)+'</span></div>'});
     document.getElementById("tape").innerHTML=th||'<div class="note">Сделок в этом окне пока нет'+((s.feed&&!s.feed.ws)?' (лента Polymarket не подключена)':'')+'</div>';
-    document.getElementById("stat").textContent="лента Polymarket: "+((s.feed&&s.feed.ws)?"подключена"+(s.feed.lastEventSec!==null?" (последнее событие "+s.feed.lastEventSec+"с назад)":""):"нет связи");
+    document.getElementById("stat").textContent="лента Polymarket: "+((s.feed&&s.feed.ws)?"подключена"+(s.feed.lastEventSec!==null?" ("+s.feed.lastEventSec+"с назад)":""):"нет связи");
   }).catch(function(){document.getElementById("stat").textContent="нет связи с сервером"});
 }
-drawBtns();tick();setInterval(tick,1000);
+drawBtns();tick();setInterval(tick,1000);frame();
 </script></body></html>`;
 
 // ───────────────────────── сервер ─────────────────────────
