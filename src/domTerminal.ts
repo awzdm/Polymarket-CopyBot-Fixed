@@ -45,36 +45,61 @@ const TRADE_CAP = 5000; // сколько сделок помним по ток�
 
 // ───────────────────────── рынки ─────────────────────────
 interface Mkt { key: string; short: string; w: number; m: CryptoUpDownMarket; openMs: number }
-let markets = new Map<string, Mkt>();
+let markets = new Map<string, Mkt>(); // ТЕКУЩЕЕ (идущее) окно по каждому ключу
+const mktAll = new Map<string, Mkt>(); // slug → рынок: прошедшие (15 мин), текущие и ближайшие будущие
+let mktLists = new Map<string, Mkt[]>(); // ключ → окна по порядку закрытия
+const PAST_KEEP_MS = 15 * 60_000, NEXT_KEEP = 3, GRACE_MS = 120_000;
+function rebuildLists(found: Mkt[]): void {
+  const now = Date.now();
+  for (const m of found) mktAll.set(m.m.eventSlug, m);
+  for (const [slug, m] of [...mktAll]) if (m.m.closeTimeMs < now - PAST_KEEP_MS) mktAll.delete(slug);
+  const lists = new Map<string, Mkt[]>();
+  for (const m of mktAll.values()) { const a = lists.get(m.key) ?? []; a.push(m); lists.set(m.key, a); }
+  const live = new Map<string, Mkt>();
+  for (const [k, a] of lists) {
+    a.sort((x, y) => x.m.closeTimeMs - y.m.closeTimeMs);
+    let li = a.findIndex((m) => m.m.closeTimeMs > now);
+    if (li < 0) li = a.length - 1;
+    const keep = a.filter((m, i) => i <= li + NEXT_KEEP);
+    lists.set(k, keep);
+    for (const m of keep) mktAll.set(m.m.eventSlug, m);
+    for (const m of a) if (!keep.includes(m)) mktAll.delete(m.m.eventSlug);
+    live.set(k, a[li]);
+  }
+  mktLists = lists;
+  if (live.size > 0) markets = live;
+}
+function mkOf(key: string, slug?: string): Mkt | undefined { return (slug ? mktAll.get(slug) : undefined) ?? markets.get(key); }
 
 function keyOf(short: string, w: number): string { return `${short}|${w}`; }
 
 async function refreshMarkets(): Promise<void> {
   if (MOCK) {
     const now = Date.now();
-    const next = new Map<string, Mkt>();
+    const found: Mkt[] = [];
     for (const c of COINS) for (const w of [5, 15]) {
       const step = w * 60 * 1000;
-      const openMs = Math.floor(now / step) * step;
-      const m: CryptoUpDownMarket = { coin: c.name, eventSlug: `mock-${c.short}-${w}-${openMs}`, title: `${c.name} Up or Down (тест) ${new Date(openMs).toISOString().slice(11, 16)} UTC`, windowMinutes: w, closeTimeMs: openMs + step, upTokenId: `mock-${c.short}-${w}-${openMs}-up`, downTokenId: `mock-${c.short}-${w}-${openMs}-down` };
-      next.set(keyOf(c.short, w), { key: keyOf(c.short, w), short: c.short, w, m, openMs });
+      const base = Math.floor(now / step) * step;
+      for (let q = -1; q <= 3; q++) {
+        const openMs = base + q * step;
+        const m: CryptoUpDownMarket = { coin: c.name, eventSlug: `mock-${c.short}-${w}-${openMs}`, title: `${c.name} Up or Down (тест) ${new Date(openMs).toISOString().slice(11, 16)} UTC`, windowMinutes: w, closeTimeMs: openMs + step, upTokenId: `mock-${c.short}-${w}-${openMs}-up`, downTokenId: `mock-${c.short}-${w}-${openMs}-down` };
+        found.push({ key: keyOf(c.short, w), short: c.short, w, m, openMs });
+      }
     }
-    markets = next;
+    rebuildLists(found);
     return;
   }
   try {
     const all = await discoverCryptoUpDownMarkets(TFS);
     const now = Date.now();
-    const next = new Map<string, Mkt>();
+    const found: Mkt[] = [];
     for (const m of all) {
       const c = COINS.find((x) => x.name === m.coin);
       if (!c || (m.windowMinutes !== 5 && m.windowMinutes !== 15)) continue;
-      if (m.closeTimeMs < now - 20_000) continue;
-      const k = keyOf(c.short, m.windowMinutes);
-      const cur = next.get(k);
-      if (!cur || m.closeTimeMs < cur.m.closeTimeMs) next.set(k, { key: k, short: c.short, w: m.windowMinutes, m, openMs: m.closeTimeMs - m.windowMinutes * 60_000 });
+      if (m.closeTimeMs < now - PAST_KEEP_MS) continue;
+      found.push({ key: keyOf(c.short, m.windowMinutes), short: c.short, w: m.windowMinutes, m, openMs: m.closeTimeMs - m.windowMinutes * 60_000 });
     }
-    if (next.size > 0) markets = next;
+    if (found.length > 0) rebuildLists(found);
   } catch (e) {
     console.log("[dom] не удалось обновить рынки:", (e as Error).message);
   }
@@ -84,6 +109,12 @@ async function refreshMarkets(): Promise<void> {
 // Цены храним в «милли» (0.523 → 523), чтобы не ловить ошибки float. Для браузера схлопываем в центы.
 type Lvl = [number, number];
 interface LiveBook { bids: Map<number, number>; asks: Map<number, number>; seeded: boolean; snap: boolean; ev: number; seedAt: number }
+let pmPing: number | null = MOCK ? 8 : null; // задержка до Polymarket, мс
+setInterval(() => {
+  if (MOCK) return;
+  const t = Date.now();
+  fetch(CLOB_HOST + "/time", { signal: AbortSignal.timeout(3000) }).then(() => { pmPing = Date.now() - t; }).catch(() => { pmPing = null; });
+}, 5000);
 const books = new Map<string, LiveBook>();
 const seeding = new Set<string>();
 
@@ -206,7 +237,7 @@ function handleWsMessage(raw: string): void {
 function connectWs(): void {
   if (MOCK) return;
   const toks: string[] = [];
-  for (const mk of markets.values()) toks.push(mk.m.upTokenId, mk.m.downTokenId);
+  for (const mk of mktAll.values()) toks.push(mk.m.upTokenId, mk.m.downTokenId);
   toks.sort();
   const sig = toks.join(",");
   if (toks.length === 0 || sig === wsTokens) return;
@@ -237,7 +268,7 @@ function connectWs(): void {
 
 function prune(): void {
   const live = new Set<string>();
-  for (const mk of markets.values()) { live.add(mk.m.upTokenId); live.add(mk.m.downTokenId); }
+  for (const mk of mktAll.values()) { live.add(mk.m.upTokenId); live.add(mk.m.downTokenId); }
   for (const k of [...books.keys()]) if (!live.has(k)) books.delete(k);
   for (const k of [...trades.keys()]) if (!live.has(k)) trades.delete(k);
 }
@@ -296,7 +327,7 @@ function mockInit(): MockSt {
 }
 function mockStep(): void {
   const now = Date.now();
-  for (const mk of markets.values()) {
+  for (const mk of mktAll.values()) {
     const id = mk.m.eventSlug;
     let s = mockSt.get(id);
     if (!s) { s = mockInit(); mockSt.set(id, s); }
@@ -584,7 +615,7 @@ setInterval(() => {
 }, 40);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
-interface Stream { key: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
+interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
 
 function profile(tok: string, openMs: number): Array<[number, number, number]> {
   const m = new Map<number, [number, number]>();
@@ -598,8 +629,23 @@ function profile(tok: string, openMs: number): Array<[number, number, number]> {
   return [...m].map(([c, e]) => [c, Math.round(e[0]), Math.round(e[1])] as [number, number, number]);
 }
 
+function pickMk(st: Stream): { mk: Mkt | undefined; nav: any } {
+  const L = mktLists.get(st.key) ?? [];
+  const now = Date.now();
+  if (!L.length) return { mk: undefined, nav: null };
+  let li = L.findIndex((m) => m.m.closeTimeMs > now);
+  if (li < 0) li = L.length - 1;
+  let idx = li;
+  const pinned = st.pin ? L.findIndex((m) => m.m.eventSlug === st.pin) : -1;
+  if (pinned >= 0) idx = pinned;
+  else if (li > 0 && L[li - 1].m.closeTimeMs <= now && now - L[li - 1].m.closeTimeMs < GRACE_MS) idx = li - 1; // окно закончилось — показываем его, пока не придёт резолв
+  const mk = L[idx];
+  const state = mk.m.closeTimeMs <= now ? "closed" : (mk.openMs > now ? "future" : "live");
+  return { mk, nav: { prev: idx > 0 ? L[idx - 1].m.eventSlug : null, next: idx + 1 < L.length ? L[idx + 1].m.eventSlug : null, rel: idx - li, state, pinned: pinned >= 0 } };
+}
 function streamTick(st: Stream): void {
-  const mk = markets.get(st.key);
+  const pk = pickMk(st);
+  const mk = pk.mk;
   if (!mk) {
     if (Date.now() - st.lastErr > 1000) {
       st.lastErr = Date.now();
@@ -616,7 +662,8 @@ function streamTick(st: Stream): void {
   const bs = binSnap.get(mk.key);
   const msg: any = {
     now: Date.now(), slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
-    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null },
+    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing },
+    nav: pk.nav,
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
   };
   if (reset) msg.reset = true;
@@ -699,7 +746,7 @@ canvas{user-select:none;-webkit-user-select:none}
 .info{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.info>div{flex:1 1 auto;margin:0!important;padding:4px 10px!important}
 #help{display:none;position:fixed;left:12px;right:12px;bottom:12px;max-height:55vh;overflow:auto;z-index:8;background:var(--panel);border:1px solid var(--acc);border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,.5)}#help.show{display:block}
 .main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,var(--la,6fr)) 8px minmax(0,var(--ra,4fr));grid-template-rows:minmax(0,1fr)}
-.grid{min-height:0;height:100%;align-items:stretch!important;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:8px}
+.grid{min-height:0;height:100%;align-items:stretch!important;display:grid;grid-template-columns:minmax(0,var(--ba,1fr)) 8px minmax(0,var(--bb,1fr));grid-template-rows:minmax(0,1fr);gap:0}
 .grid .box{display:flex;flex-direction:column;min-height:0}.grid .box canvas{flex:none}
 .charts{min-height:0;display:flex;flex-direction:column}
 .charts .box{display:flex;flex-direction:column;min-height:0}
@@ -720,7 +767,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v8</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v9</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -728,6 +775,7 @@ canvas{user-select:none;-webkit-user-select:none}
 <div class="main" id="main">
 <div class="grid">
   <div class="box"><h3><span class="upl">▲ UP</span><span class="mut" id="upsum"></span></h3><canvas id="cUp"></canvas><div class="foot"><div class="frow" id="chUp"></div><div class="frow" id="posUp"></div><div class="frow"><button class="btn sm" id="exitUp">Выйти (Д)</button><button class="btn sm" id="cancelUp">Снять лимитки (пробел)</button><span class="mut" id="hintUp"></span></div></div></div>
+  <div class="vsp" id="vsp2" title="тяни — ширина стаканов"></div>
   <div class="box"><h3><span class="dnl">▼ DOWN</span><span class="mut" id="dnsum"></span></h3><canvas id="cDn"></canvas><div class="foot"><div class="frow" id="chDown"></div><div class="frow" id="posDown"></div><div class="frow"><button class="btn sm" id="exitDown">Выйти (Д)</button><button class="btn sm" id="cancelDown">Снять лимитки (пробел)</button><span class="mut" id="hintDown"></span></div></div></div>
   <div hidden><span id="tabT"></span><span id="tabJ"></span><span id="tapesum"></span><div id="tape"></div></div>
 </div>
@@ -739,7 +787,7 @@ canvas{user-select:none;-webkit-user-select:none}
 </div>
 </div>
 <div class="toast" id="toast"></div>
-<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Перегородка между стаканами и графиками — ширина, полоска между двумя графиками — высота (двойной клик — сброс). Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
+<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>C + ЛКМ</b> по цене в стакане — тейк-профит (выше входа) или стоп-лосс (ниже входа), повторный C+ЛКМ на той же цене снимает. Кнопки «◀ окно / окно ▶» листают окна (в т.ч. закрытое до резолва и будущие), «авто» — вернуться к идущему. Перегородка между стаканами меняет их ширину. 🔊 — звук входа/выхода. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Перегородка между стаканами и графиками — ширина, полоска между двумя графиками — высота (двойной клик — сброс). Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
 var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
@@ -790,8 +838,8 @@ function rrect(ctx,x,y,w,h,r){ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.a
 function ageTxt(ms){var s=Math.max(0,Math.round(ms/1000));return s<60?s+"с":Math.floor(s/60)+":"+pad(s%60)}
 
 function drawBtns(){
-  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;save();drawBtns();connect();connectCl();connectBn()}))});
-  var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;save();drawBtns();connect()}))});
+  var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;PIN="";save();drawBtns();connect();connectCl();connectBn()}))});
+  var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;PIN="";save();drawBtns();connect()}))});
   updBtns();
 }
 function updBtns(){
@@ -803,6 +851,9 @@ function updBtns(){
 }
 function booksH(){var cv=el("cUp"),bx=cv.parentNode,h3=bx.querySelector("h3"),ft=bx.querySelector(".foot");return Math.max(150,Math.floor(bx.clientHeight-(h3?h3.offsetHeight:28)-(ft?ft.offsetHeight:80)-2))}
 el("bHelp").onclick=function(){el("help").classList.toggle("show")};
+el("bPrev").onclick=function(){if(NAV&&NAV.prev){PIN=NAV.prev;connect()}};
+el("bNext").onclick=function(){if(NAV&&NAV.next){PIN=NAV.next;connect()}};
+el("bLive").onclick=function(){PIN="";connect()};
 function recenter(){auto=true;["Up","Down"].forEach(function(t){var v=V[t];if(v.have)v.tgt=(v.bb+v.ba)/2});updBtns()}
 el("theme").onclick=function(){document.documentElement.classList.toggle("light");applyPal();save();tapeDirty=true};
 el("bAuto").onclick=function(){if(auto){auto=false;updBtns()}else recenter()};
@@ -832,11 +883,28 @@ try{var pj=JSON.parse(localStorage.getItem("paperV1")||"null");if(pj&&pj.keys){P
 function psave(){try{localStorage.setItem("paperV1",JSON.stringify(PAPER))}catch(e){}}
 function ensureS(){
   var kk=coin+"|"+win,S=PAPER.keys[kk];
-  if(!S)S=PAPER.keys[kk]={slug:"",pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}};
-  if(!S.mid)S.mid={Up:50,Down:50};if(!S.rl)S.rl={Up:0,Down:0};if(!S.orders)S.orders=[];
+  if(!S)S=PAPER.keys[kk]={slug:"",tpsl:{Up:{tp:null,sl:null},Down:{tp:null,sl:null}},pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}};
+  if(!S.tpsl)S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};if(!S.mid)S.mid={Up:50,Down:50};if(!S.rl)S.rl={Up:0,Down:0};if(!S.orders)S.orders=[];
   return S;
 }
-var REAL=false,LIVE={on:false,armed:false,maxUsd:10,err:"",real:0,slug:"",pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}},rLast=0,armConf=0;
+var SND=true,AC=null,quiet=false,cHeld=false,PIN="",NAV=null,PING_C=null,lastEv=-1;
+try{SND=localStorage.getItem("snd")!=="0"}catch(e){}
+function beep(kind){
+  if(!SND)return;
+  try{
+    AC=AC||new (window.AudioContext||window.webkitAudioContext)();if(AC.state==="suspended")AC.resume();
+    var t=AC.currentTime;
+    var tone=function(f,d,off,v){var o=AC.createOscillator(),g=AC.createGain();o.type="sine";o.frequency.value=f;g.gain.setValueAtTime(0.0001,t+off);g.gain.exponentialRampToValueAtTime(v||0.25,t+off+0.01);g.gain.exponentialRampToValueAtTime(0.0001,t+off+d);o.connect(g);g.connect(AC.destination);o.start(t+off);o.stop(t+off+d+0.03)};
+    if(kind==="in"){tone(660,0.09,0);tone(990,0.13,0.08)}
+    else if(kind==="out"){tone(990,0.09,0);tone(560,0.15,0.08)}
+    else if(kind==="tp"){tone(880,0.09,0);tone(1175,0.09,0.08);tone(1480,0.18,0.16)}
+    else if(kind==="sl"){tone(330,0.18,0);tone(220,0.28,0.16)}
+    else if(kind==="err"){tone(180,0.25,0)}
+  }catch(e){}
+}
+function updSnd(){el("bSnd").textContent=SND?"🔊":"🔇"}
+el("bSnd").onclick=function(){SND=!SND;try{localStorage.setItem("snd",SND?"1":"0")}catch(e){}updSnd();beep("in")};updSnd();
+var REAL=false,LIVE={on:false,tpsl:{Up:{tp:null,sl:null},Down:{tp:null,sl:null}},armed:false,maxUsd:10,err:"",real:0,slug:"",pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}},rLast=0,armConf=0;
 function PSP(){return PAPER.keys[coin+"|"+win]||null}
 function PS(){return REAL?LIVE:PSP()}
 function rpost(p,b,cb){
@@ -844,7 +912,14 @@ function rpost(p,b,cb){
     .then(function(r){return r.json()}).then(cb).catch(function(){toast("⛔ нет связи с сервером")});
 }
 function pollLive(){
-  fetch("/api/live?key="+encodeURIComponent(coin+"|"+win)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
+  var t0=performance.now();
+  fetch("/api/live?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(M?M.slug:"")+"&since="+Math.max(0,lastEv)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
+    PING_C=Math.round(performance.now()-t0);LIVE.ordMs=j.ordMs;
+    if(j.tpsl)LIVE.tpsl=j.tpsl;
+    if(typeof j.evMax==="number"){
+      if(lastEv<0)lastEv=j.evMax;
+      else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
+    }
     LIVE.on=!!j.on;LIVE.armed=!!j.armed;LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
     if(j.pos)LIVE.pos=j.pos;if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}});
@@ -863,8 +938,8 @@ el("bReal").onclick=function(){
   rpost("/api/arm",{on:true},function(r){toast(r.ok?"РЕАЛ ВКЛЮЧЁН":"⛔ "+r.err);pollLive()});
 };
 function realOrder(tok,side,kind,n,q){
-  rpost("/api/order",{key:coin+"|"+win,tok:tok,side:side,kind:kind,n:n,q:q},function(r){
-    if(r.ok){if(r.fill)FL[tok][Math.round(r.fill.px)]={t:Date.now(),side:side,sz:r.fill.n};toast(r.msg)}else toast("⛔ "+r.err);
+  rpost("/api/order",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:side,kind:kind,n:n,q:q},function(r){
+    if(r.ok){if(r.fill)FL[tok][Math.round(r.fill.px)]={t:Date.now(),side:side,sz:r.fill.n};toast(r.msg);if(kind==="mkt")beep(side==="BUY"?"in":"out")}else{toast("⛔ "+r.err);beep("err")}
     pollLive();
   });
 }
@@ -888,6 +963,7 @@ function applyFill(S,tok,side,p,n,kind){
   PAPER.log.unshift({t:Date.now(),tok:tok,side:side,px:p,sz:n,real:real,kind:kind});
   if(PAPER.log.length>300)PAPER.log.length=300;
   jDirty=true;psave();
+  if(!quiet&&kind!=="расчёт")beep(side==="BUY"?"in":"out");
 }
 // рыночный ордер: «едим» стакан по уровням, цена — средняя с проскальзыванием
 function mktOrder(tok,side,n){
@@ -914,11 +990,31 @@ function placeLimit(tok,side,q,n){
   psave();
   toast("Лимитка "+(side==="BUY"?"на покупку ":"на продажу ")+tok+" "+n+" @ "+q+"¢"+(ahead>0?" · перед тобой "+k(ahead):""));
 }
+function setTpSl(tok,q){
+  var S=PS(),p=S&&S.pos[tok];
+  if(!p||p.n<=0){toast("Тейк/стоп ставится на открытую покупку — сначала купи");return}
+  var kind=q>p.avg?"tp":(q<p.avg?"sl":null);
+  if(!kind){toast("Выше цены входа — тейк-профит, ниже — стоп-лосс");return}
+  var tt=REAL?LIVE.tpsl[tok]:S.tpsl[tok],nq=(tt&&tt[kind]===q)?null:q;
+  var nm=kind==="tp"?"Тейк-профит":"Стоп-лосс";
+  if(REAL){rpost("/api/tpsl",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,kind:kind,q:nq},function(r){toast(r.ok?(nq===null?nm+" снят":nm+" "+q+"¢"):"⛔ "+r.err);pollLive()});return}
+  tt[kind]=nq;psave();toast(nq===null?nm+" снят":nm+" "+q+"¢ на "+tok);
+}
+function paperTpSl(){
+  if(REAL)return;var S=PSP();if(!S||!S.tpsl)return;
+  ["Up","Down"].forEach(function(t){
+    var x=S.tpsl[t],p=S.pos[t],v=V[t];if(!x)return;
+    if(p.n<=0){x.tp=x.sl=null;return}
+    if(!v.have)return;
+    var hit=(x.tp&&v.bb>=x.tp)?"tp":((x.sl&&v.bb<=x.sl)?"sl":null);
+    if(hit){x.tp=x.sl=null;quiet=true;mktOrder(t,"SELL",p.n);quiet=false;beep(hit);toast((hit==="tp"?"ТЕЙК-ПРОФИТ":"СТОП-ЛОСС")+" сработал: "+t)}
+  });
+}
 function hasOrder(S,tok,q){for(var i=0;i<S.orders.length;i++)if(S.orders[i].tok===tok&&S.orders[i].q===q)return true;return false}
-function cancelAt(tok,q){if(REAL){rpost("/api/cancel",{key:coin+"|"+win,tok:tok,q:q},function(r){toast(r.ok?"Снято лимиток: "+r.count:"⛔ "+r.err);pollLive()});return}var S=PS(),b=S.orders.length;S.orders=S.orders.filter(function(o){return !(o.tok===tok&&o.q===q)});if(S.orders.length<b){psave();toast("Лимитка снята")}}
-function cancelTok(toks){if(REAL){toks.forEach(function(t){rpost("/api/cancel",{key:coin+"|"+win,tok:t},function(r){toast(r.ok?(r.count?"Снято лимиток: "+r.count:"Лимиток нет"):"⛔ "+r.err);pollLive()})});return}var S=PS();if(!S)return;var b=S.orders.length;S.orders=S.orders.filter(function(o){return toks.indexOf(o.tok)<0});psave();toast(b-S.orders.length>0?"Снято лимиток: "+(b-S.orders.length):"Лимиток нет")}
+function cancelAt(tok,q){if(REAL){rpost("/api/cancel",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,q:q},function(r){toast(r.ok?"Снято лимиток: "+r.count:"⛔ "+r.err);pollLive()});return}var S=PS(),b=S.orders.length;S.orders=S.orders.filter(function(o){return !(o.tok===tok&&o.q===q)});if(S.orders.length<b){psave();toast("Лимитка снята")}}
+function cancelTok(toks){if(REAL){toks.forEach(function(t){rpost("/api/cancel",{key:coin+"|"+win,slug:M?M.slug:"",tok:t},function(r){toast(r.ok?(r.count?"Снято лимиток: "+r.count:"Лимиток нет"):"⛔ "+r.err);pollLive()})});return}var S=PS();if(!S)return;var b=S.orders.length;S.orders=S.orders.filter(function(o){return toks.indexOf(o.tok)<0});psave();toast(b-S.orders.length>0?"Снято лимиток: "+(b-S.orders.length):"Лимиток нет")}
 function exitPos(toks){
-  if(REAL){toks.forEach(function(t){var p=LIVE.pos[t];rpost("/api/cancel",{key:coin+"|"+win,tok:t},function(){if(p&&p.n>0)realOrder(t,"SELL","mkt",p.n,0);else{toast("Позиции нет");pollLive()}})});return}
+  if(REAL){toks.forEach(function(t){var p=LIVE.pos[t];rpost("/api/cancel",{key:coin+"|"+win,slug:M?M.slug:"",tok:t},function(){if(p&&p.n>0)realOrder(t,"SELL","mkt",p.n,0);else{toast("Позиции нет");pollLive()}})});return}
   var S=PS();if(!S)return;var any=false;
   toks.forEach(function(t){
     S.orders=S.orders.filter(function(o){return o.tok!==t});
@@ -958,7 +1054,7 @@ function paperSettle(S){
     var p=S.pos[t];
     if(p.n!==0){did=true;var px=upWins===null?S.mid[t]:((t==="Up")===upWins?100:0);applyFill(S,t,p.n>0?"SELL":"BUY",px,Math.abs(p.n),"расчёт")}
   });
-  S.orders=[];S.rl={Up:0,Down:0};psave();
+  S.orders=[];S.rl={Up:0,Down:0};S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};psave();
   if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
 }
 function onClickBook(tok,e){
@@ -966,6 +1062,7 @@ function onClickBook(tok,e){
   var x=e.offsetX,y=e.offsetY;if(x<v.vx0)return;
   var q=Math.max(1,Math.min(99,Math.round(v.cen+(v.Hc/2-y)/RH))),n=PAPER.size;
   if(Date.now()<rLast)return;rLast=Date.now()+(REAL?350:0);
+  if(cHeld&&e.button===0){setTpSl(tok,q);return}
   if(e.button===1){cancelAt(tok,q);return}
   if(x>=v.ox&&hasOrder(S,tok,q)){cancelAt(tok,q);return}
   if(e.button===0){if(q>=v.ba)mktOrder(tok,"BUY",n);else placeLimit(tok,"BUY",q,n)}
@@ -1000,7 +1097,7 @@ function footUI(){
     if(no)h+=' · лимиток '+no;
     el("pos"+t).innerHTML=h;
     var hh="ЛКМ/ПКМ по стакану — торговля";
-    if(HOV===t&&v.hq!=null&&v.have)hh=v.hq+"¢ ×"+PAPER.size+": "+(v.hq>=v.ba?"ЛКМ купить по рынку · ПКМ лимит продажа":(v.hq<=v.bb?"ЛКМ лимит покупка · ПКМ продать по рынку":"ЛКМ лимит покупка · ПКМ лимит продажа"))+" · СКМ снять";
+    if(HOV===t&&v.hq!=null&&v.have)hh=v.hq+"¢ ×"+PAPER.size+": "+(v.hq>=v.ba?"ЛКМ купить по рынку · ПКМ лимит продажа":(v.hq<=v.bb?"ЛКМ лимит покупка · ПКМ продать по рынку":"ЛКМ лимит покупка · ПКМ лимит продажа"))+" · СКМ снять · C+ЛКМ тейк/стоп";
     el("hint"+t).textContent=hh;
   });
   if(tabJ&&jDirty){
@@ -1017,9 +1114,10 @@ document.addEventListener("keydown",function(e){
   if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
   if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"]);return}
   if(e.code==="ShiftLeft"){if(!e.repeat)recenter();return}
-  if(e.code==="KeyC")recenter();
+  if(e.code==="KeyC"){cHeld=true;return}
 });
-document.addEventListener("keyup",function(e){if(e.code==="Space")e.preventDefault()});
+document.addEventListener("keyup",function(e){if(e.code==="Space")e.preventDefault();if(e.code==="KeyC")cHeld=false});
+window.addEventListener("blur",function(){cHeld=false});
 document.addEventListener("click",function(e){if(e.target&&e.target.tagName==="BUTTON")e.target.blur()});
 setInterval(psave,5000);
 
@@ -1083,7 +1181,7 @@ function onMsg(m){
     if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
   }
   if(m.reset)clearAll();
-  M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close};BIN=m.bin;FEED=m.feed;
+  M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
   if(m.up)setBook("Up",m.up);
   if(m.down)setBook("Down",m.down);
   if(m.prof){PR.Up=toMap(m.prof.up);PR.Down=toMap(m.prof.down)}
@@ -1093,7 +1191,7 @@ var es=null;
 function connect(){
   if(es){es.close();es=null}
   clearAll();M=null;ensureS();
-  es=new EventSource("/api/stream?key="+encodeURIComponent(coin+"|"+win)+"&t="+encodeURIComponent(tk));
+  es=new EventSource("/api/stream?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(PIN)+"&t="+encodeURIComponent(tk));
   es.onmessage=function(e){try{onMsg(JSON.parse(e.data))}catch(x){}};
   es.onerror=function(){el("stat").textContent="нет связи с сервером, переподключаюсь…"};
 }
@@ -1216,6 +1314,15 @@ function draw(tok,dt){
       if(od.ahead>0){ctx.fillStyle=C.cyan;ctx.textAlign="right";ctx.fillText("оч "+k(od.ahead),vx0-4,oy)}
     }
   }
+  var TT=REAL?LIVE.tpsl[tok]:(S&&S.tpsl?S.tpsl[tok]:null);
+  if(TT&&pp&&pp.n>0){
+    [[TT.tp,"ТП","36,200,125"],[TT.sl,"СЛ","240,70,85"]].forEach(function(z){
+      if(!z[0])return;var ty2=H/2-(z[0]-v.cen)*RH;if(ty2<-RH||ty2>H+RH)return;
+      ctx.save();ctx.setLineDash([6,3]);ctx.strokeStyle="rgba("+z[2]+",.95)";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(0,ty2);ctx.lineTo(W,ty2);ctx.stroke();ctx.restore();
+      ctx.fillStyle="rgb("+z[2]+")";ctx.beginPath();rrect(ctx,ox+2,ty2-RH/2+1,OW-4,RH-2,3);ctx.fill();
+      ctx.fillStyle="#fff";ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="center";ctx.fillText(z[1]+" "+z[0],ox+OW/2,ty2);ctx.font=fs+"px "+FAM;
+    });
+  }
   // разделители колонок и линии спреда
   ctx.fillStyle=C.grid2;ctx.fillRect(vx0,0,1,H);ctx.fillRect(prx,0,1,H);if(showProf)ctx.fillRect(pfx,0,1,H);
   var yA=H/2-(v.ba-v.cen)*RH-RH/2,yB=H/2-(v.bb-v.cen)*RH+RH/2;
@@ -1267,7 +1374,7 @@ function frame(now){
   var target=mode==="tape"?Math.min(520,45+rateG*38):30;
   spd+=(target-spd)*(1-Math.exp(-dt/300));
   P+=spd*dt/1000;
-  draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
+  paperTpSl();draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
   requestAnimationFrame(frame);
 }
 
@@ -1515,7 +1622,7 @@ function ui(){
     var left=Math.max(0,Math.round((M.closeMs-now)/1000));
     var pct=(BIN&&BIN.px&&BIN.open)?(BIN.px/BIN.open-1)*100:null;
     el("head").innerHTML='<b>'+esc(M.title)+'</b>'+
-      '<span>до конца <b>'+Math.floor(left/60)+':'+pad(left%60)+'</b></span>'+
+      (function(){var stt=NAV?NAV.state:'live',pn=NAV&&NAV.pinned,ls=Math.max(0,Math.round((M.openMs-now)/1000));var tg=stt==='closed'?'<b class="neg">ОКНО ЗАКРЫТО</b> · ждём резолв':(stt==='future'?'<b class="upl">БУДУЩЕЕ ОКНО</b> · старт через <b>'+Math.floor(ls/60)+':'+pad(ls%60)+'</b>':'до конца <b>'+Math.floor(left/60)+':'+pad(left%60)+'</b>');return '<span>'+tg+(pn?' <span class="mut">(выбрано вручную, «авто» — вернуться)</span>':'')+'</span>'})()+
       '<span>Binance '+esc(M.coin)+' <b>'+(BIN&&BIN.px?fmt(BIN.px,BIN.px<10?4:2):'—')+'</b>'+(pct===null?'':' <b class="'+(pct>=0?'pos':'neg')+'">'+(pct>=0?'+':'')+fmt(pct,3)+'%</b> <span class="mut">от открытия окна</span>')+'</span>';
   }
   var vv={Up:[0,0],Down:[0,0]};
@@ -1527,17 +1634,18 @@ function ui(){
       th+='<div class="tr '+bg+'"><i class="bar" style="width:'+w.toFixed(0)+'%;background:rgba('+cc+',.30)"></i><span class="t">'+hms(t.t)+'</span><span class="chip '+t.tok+'">'+t.tok+'</span><span class="'+(t.side==="BUY"?"buy":"sell")+'">'+(t.side==="BUY"?"КУП":"ПРОД")+'</span><span class="px">'+Math.round(t.px*100)+'¢</span><span class="sz">'+k(t.sz)+(t.n>1?'<small>×'+t.n+'</small>':'')+'</span><span class="usd">$'+k(u)+'</span></div>'}
     el("tape").innerHTML=th||'<div class="note">Сделок в этом окне пока нет'+((FEED&&!FEED.ws)?' (лента Polymarket не подключена)':'')+'</div>';
   }
-  ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"});
-  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · бумага: "+money(PAPER.real);
+  var pg=(PING_C!==null?" · пинг "+PING_C+" мс":"");
+  ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"+pg});
+  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
 }
 
 // ───── раскладка как в Tiger: стаканы слева, графики справа друг над другом; границы двигаются мышкой ─────
 (function(){
-  var root=document.documentElement.style,main=el("main"),box=el("charts"),R=0.6,RH2=0.5;
-  try{var z=JSON.parse(localStorage.getItem("layout3")||"{}");if(z.r>=0.25&&z.r<=0.8)R=z.r;if(z.h>=0.15&&z.h<=0.85)RH2=z.h}catch(e){}
-  function apply(){root.setProperty("--la",(R*10).toFixed(2)+"fr");root.setProperty("--ra",((1-R)*10).toFixed(2)+"fr");root.setProperty("--c1",(RH2*10).toFixed(2));root.setProperty("--c2",((1-RH2)*10).toFixed(2))}
-  function keep(){try{localStorage.setItem("layout3",JSON.stringify({r:R,h:RH2}))}catch(e){}}
+  var root=document.documentElement.style,main=el("main"),box=el("charts"),R=0.6,RH2=0.5,BB=0.5;
+  try{var z=JSON.parse(localStorage.getItem("layout3")||"{}");if(z.r>=0.25&&z.r<=0.8)R=z.r;if(z.h>=0.15&&z.h<=0.85)RH2=z.h;if(z.b>=0.2&&z.b<=0.8)BB=z.b}catch(e){}
+  function apply(){root.setProperty("--la",(R*10).toFixed(2)+"fr");root.setProperty("--ra",((1-R)*10).toFixed(2)+"fr");root.setProperty("--ba",(BB*10).toFixed(2)+"fr");root.setProperty("--bb",((1-BB)*10).toFixed(2)+"fr");root.setProperty("--c1",(RH2*10).toFixed(2));root.setProperty("--c2",((1-RH2)*10).toFixed(2))}
+  function keep(){try{localStorage.setItem("layout3",JSON.stringify({r:R,h:RH2,b:BB}))}catch(e){}}
   function drag(h,move){
     h.addEventListener("pointerdown",function(e){
       e.preventDefault();h.setPointerCapture(e.pointerId);h.classList.add("drag");
@@ -1548,7 +1656,8 @@ function ui(){
   }
   drag(el("vsp"),function(ev){var b=main.getBoundingClientRect();R=Math.max(0.25,Math.min(0.8,(ev.clientX-b.left)/b.width));apply()});
   drag(el("rsz"),function(ev){var b=box.getBoundingClientRect();RH2=Math.max(0.15,Math.min(0.85,(ev.clientY-b.top)/b.height));apply()});
-  el("vsp").ondblclick=el("rsz").ondblclick=function(){R=0.6;RH2=0.5;apply();keep()};
+  drag(el("vsp2"),function(ev){var b=el("main").querySelector(".grid").getBoundingClientRect(),mn=Math.min(0.45,300/b.width);BB=Math.max(mn,Math.min(1-mn,(ev.clientX-b.left)/b.width));apply()});
+  el("vsp").ondblclick=el("rsz").ondblclick=el("vsp2").ondblclick=function(){R=0.6;RH2=0.5;BB=0.5;apply();keep()};
   apply();
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
@@ -1565,12 +1674,18 @@ let clobSvc: any = null;
 let sideEnum: any = { BUY: "BUY", SELL: "SELL" };
 let liveErr = LIVE_ENV ? "подключаюсь к бирже…" : "выключено (задай DOM_LIVE=on)";
 let armed = false, lastLivePoll = 0;
-interface LOrd { id: string; tokenId: string; tok: "Up" | "Down"; key: string; side: "BUY" | "SELL"; q: number; sz: number; matched: number; closeMs: number; fails: number }
+interface LOrd { id: string; slug: string; tokenId: string; tok: "Up" | "Down"; key: string; side: "BUY" | "SELL"; q: number; sz: number; matched: number; closeMs: number; fails: number }
 const lOrders: LOrd[] = [];
 const lPos = new Map<string, { n: number; avg: number }>(); // avg — в долях (0..1)
 const lRl = new Map<string, number>();
 let lReal = 0;
 let liveQ: Promise<unknown> = Promise.resolve();
+let lastOrdMs: number | null = null;
+const lTrig = new Map<string, { tp: number | null; sl: number | null; tok: "Up" | "Down"; key: string; slug: string }>();
+interface LEv { id: number; kind: string; msg: string }
+const lEvents: LEv[] = [];
+let evSeq = 0;
+function pushEv(kind: string, msg: string): void { lEvents.push({ id: ++evSeq, kind, msg }); while (lEvents.length > 50) lEvents.shift(); }
 
 function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): void {
   const p = lPos.get(tokenId) ?? { n: 0, avg: 0 };
@@ -1589,6 +1704,7 @@ function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): v
     if (rest > 1e-9) { p.n = sign * rest; p.avg = px; }
   }
   lPos.set(tokenId, p);
+  if (Math.abs(p.n) < 1e-9) lTrig.delete(tokenId);
   lReal += real;
   lRl.set(tokenId, (lRl.get(tokenId) ?? 0) + real);
 }
@@ -1647,8 +1763,8 @@ function tokIdOf(key: string, tok: string): string | null {
   if (!mk) return null;
   return tok === "Down" ? mk.m.downTokenId : mk.m.upTokenId;
 }
-function liveState(key: string): any {
-  const mk = markets.get(key);
+function liveState(key: string, slug: string, since: number): any {
+  const mk = mkOf(key, slug);
   const pos: any = { Up: { n: 0, avg: 0 }, Down: { n: 0, avg: 0 } };
   const rl: any = { Up: 0, Down: 0 };
   if (mk) for (const t of ["Up", "Down"] as const) {
@@ -1657,8 +1773,10 @@ function liveState(key: string): any {
     if (p) pos[t] = { n: p.n, avg: p.avg * 100 };
     rl[t] = lRl.get(id) ?? 0;
   }
-  const orders = lOrders.filter((o) => o.key === key).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
-  return { on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders };
+  const tpsl: any = { Up: { tp: null, sl: null }, Down: { tp: null, sl: null } };
+  if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
+  const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
+  return { on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -1670,8 +1788,9 @@ async function liveOrder(b: any): Promise<any> {
   if (!clobSvc) throw new Error("реал не включён: " + liveErr);
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
   const key = String(b.key ?? "");
-  const mk = markets.get(key);
+  const mk = mkOf(key, String(b.slug ?? ""));
   if (!mk) throw new Error("рынок не найден");
+  const tOrd0 = Date.now();
   if (mk.m.closeTimeMs - Date.now() < 8000) throw new Error("рынок почти закрыт");
   const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
   const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
@@ -1689,8 +1808,9 @@ async function liveOrder(b: any): Promise<any> {
     if (side === "SELL") { const fr = freeShares(tokenId); if (fr < 1) throw new Error("нет свободных акций для продажи"); n = Math.min(n, Math.floor(fr)); }
     const r = await clobSvc.placeGtcLimitOrder({ tokenId, side: sd, price: q / 100, size: n, offsetPct: 0 });
     if (!r.orderId) throw new Error("биржа не вернула номер ордера");
-    lOrders.push({ id: r.orderId, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
-    return { ok: true, msg: `Лимитка ${side === "BUY" ? "на покупку" : "на продажу"} ${tok} ${n} @ ${q}¢ выставлена` };
+    lOrders.push({ id: r.orderId, slug: mk.m.eventSlug, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
+    lastOrdMs = Date.now() - tOrd0;
+    return { ok: true, ms: lastOrdMs, msg: `Лимитка ${side === "BUY" ? "на покупку" : "на продажу"} ${tok} ${n} @ ${q}¢ выставлена` };
   }
   // рыночный (FAK)
   if (side === "BUY") {
@@ -1700,7 +1820,8 @@ async function liveOrder(b: any): Promise<any> {
     const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), bestAsk / 100);
     if (f.sh <= 0) throw new Error("не исполнилось (деньги не потрачены)");
     applyL(tokenId, "BUY", f.avg, f.sh);
-    return { ok: true, msg: `Куплено ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢`, fill: { px: f.avg * 100, n: f.sh } };
+    lastOrdMs = Date.now() - tOrd0;
+    return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢ (${lastOrdMs} мс)`, fill: { px: f.avg * 100, n: f.sh } };
   }
   const have = lPos.get(tokenId);
   if (!have || have.n < 0.01) throw new Error("нет позиции по этому токену (учитываются только сделки из терминала)");
@@ -1713,7 +1834,8 @@ async function liveOrder(b: any): Promise<any> {
       const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ref);
       if (f.sh <= 0) throw new Error("не исполнилось");
       applyL(tokenId, "SELL", f.avg, f.sh);
-      return { ok: true, msg: `Продано ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢`, fill: { px: f.avg * 100, n: f.sh } };
+      lastOrdMs = Date.now() - tOrd0;
+      return { ok: true, ms: lastOrdMs, msg: `Продано ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢ (${lastOrdMs} мс)`, fill: { px: f.avg * 100, n: f.sh } };
     } catch (e) {
       lastErr = (e as Error).message;
       if (!/balance|allowance/i.test(lastErr)) break; // токены после покупки приходят на счёт не сразу — ждём и повторяем
@@ -1726,7 +1848,8 @@ async function liveCancel(b: any): Promise<any> {
   if (!clobSvc) throw new Error("реал не включён");
   const key = String(b.key ?? "");
   const q = b.q === undefined ? null : Math.round(Number(b.q));
-  const sel = lOrders.filter((o) => o.key === key && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
+  const mkc = mkOf(key, String(b.slug ?? ""));
+  const sel = lOrders.filter((o) => mkc && o.slug === mkc.m.eventSlug && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
   if (!sel.length) return { ok: true, count: 0 };
   try { await clobSvc.cancelOrders(sel.map((o) => o.id)); } catch (e) { throw new Error("не отменилось: " + (e as Error).message); }
   await reconcile(sel);
@@ -1738,7 +1861,7 @@ async function reconcile(list: LOrd[]): Promise<void> {
     try {
       const r: any = await clobSvc.getOrder(o.id);
       const m = Number(r?.size_matched ?? 0);
-      if (m > o.matched) { applyL(o.tokenId, o.side, o.q / 100, m - o.matched); o.matched = m; }
+      if (m > o.matched) { applyL(o.tokenId, o.side, o.q / 100, m - o.matched); pushEv(o.side === "BUY" ? "in" : "out", `Лимитка исполнена: ${o.side === "BUY" ? "куплено" : "продано"} ${o.tok} ${(m - o.matched).toFixed(2)} @ ${o.q}¢`); o.matched = m; }
       const st = String(r?.status ?? "").toUpperCase();
       if (st.startsWith("CANCEL") || st === "MATCHED" || st === "EXPIRED" || o.matched >= o.sz - 1e-9) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
       o.fails = 0;
@@ -1754,6 +1877,44 @@ setInterval(() => {
     void reconcile([...lOrders]);
   }
 }, 1500);
+async function liveTpsl(b: any): Promise<any> {
+  if (!clobSvc) throw new Error("реал не включён");
+  if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
+  const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
+  if (!mk) throw new Error("рынок не найден");
+  const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
+  const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
+  const p = lPos.get(tokenId);
+  if (!p || p.n < 0.01) throw new Error("нет позиции — тейк/стоп ставится на открытую покупку");
+  const kind = b.kind === "sl" ? "sl" : "tp";
+  const q = b.q === null || b.q === undefined ? null : Math.round(Number(b.q));
+  if (q !== null && !(q >= 1 && q <= 99)) throw new Error("плохая цена");
+  if (q !== null && kind === "tp" && q <= p.avg * 100) throw new Error("тейк-профит должен быть выше цены входа");
+  if (q !== null && kind === "sl" && q >= p.avg * 100) throw new Error("стоп-лосс должен быть ниже цены входа");
+  const t = lTrig.get(tokenId) ?? { tp: null, sl: null, tok, key: mk.key, slug: mk.m.eventSlug };
+  t[kind] = q;
+  if (t.tp === null && t.sl === null) lTrig.delete(tokenId); else lTrig.set(tokenId, t);
+  return { ok: true };
+}
+setInterval(() => {
+  if (!clobSvc || !armed || lTrig.size === 0) return;
+  for (const [tokenId, t] of [...lTrig]) {
+    const p = lPos.get(tokenId);
+    if (!p || p.n <= 0) { lTrig.delete(tokenId); continue; }
+    const bk = aggBook(tokenId);
+    const bid = bk && bk.b.length ? bk.b[0][0] : null;
+    if (bid === null) continue;
+    const hit = t.tp !== null && bid >= t.tp ? "tp" : (t.sl !== null && bid <= t.sl ? "sl" : null);
+    if (!hit) continue;
+    lTrig.delete(tokenId);
+    const job = (): Promise<any> => liveOrder({ key: t.key, slug: t.slug, tok: t.tok, side: "SELL", kind: "mkt", n: p.n });
+    liveQ = liveQ.then(job, job).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
+      pushEv("err", `${hit === "tp" ? "Тейк" : "Стоп"} не сработал: ${e.message}`);
+      const mk = mktAll.get(t.slug);
+      if (mk && mk.m.closeTimeMs - Date.now() > 8000) lTrig.set(tokenId, t); // пробуем снова
+    });
+  }
+}, 150);
 function readBody(req: http.IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
     let d = "";
@@ -1773,8 +1934,8 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/health") { res.writeHead(200); res.end("ok"); return; }
-    if (url.pathname === "/api/live") { lastLivePoll = Date.now(); jsonOut(res, liveState(url.searchParams.get("key") ?? "BTC|5")); return; }
-    if (req.method === "POST" && (url.pathname === "/api/order" || url.pathname === "/api/cancel" || url.pathname === "/api/arm")) {
+    if (url.pathname === "/api/live") { lastLivePoll = Date.now(); jsonOut(res, liveState(url.searchParams.get("key") ?? "BTC|5", url.searchParams.get("slug") ?? "", Number(url.searchParams.get("since") ?? "0") || 0)); return; }
+    if (req.method === "POST" && (url.pathname === "/api/order" || url.pathname === "/api/cancel" || url.pathname === "/api/arm" || url.pathname === "/api/tpsl")) {
       let b: any;
       try { b = await readBody(req); } catch { jsonOut(res, { ok: false, err: "плохой запрос" }); return; }
       if (url.pathname === "/api/arm") {
@@ -1784,7 +1945,7 @@ const srv = http.createServer(async (req, res) => {
         jsonOut(res, { ok: true, armed });
         return;
       }
-      const job = (): Promise<any> => (url.pathname === "/api/order" ? liveOrder(b) : liveCancel(b));
+      const job = (): Promise<any> => (url.pathname === "/api/order" ? liveOrder(b) : url.pathname === "/api/tpsl" ? liveTpsl(b) : liveCancel(b));
       const p = liveQ.then(job, job); // ордера идут строго по очереди
       liveQ = p.catch(() => undefined);
       try { jsonOut(res, await p); }
@@ -1825,7 +1986,7 @@ const srv = http.createServer(async (req, res) => {
         "x-accel-buffering": "no",
       });
       res.write(": ok\n\n");
-      const st: Stream = { key: url.searchParams.get("key") ?? "BTC|5", slug: "", lastSeq: 0, sig: "", tick: 0, lastErr: 0, res };
+      const st: Stream = { key: url.searchParams.get("key") ?? "BTC|5", pin: url.searchParams.get("slug") ?? "", slug: "", lastSeq: 0, sig: "", tick: 0, lastErr: 0, res };
       const iv = setInterval(() => {
         try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); }
       }, STREAM_MS);
@@ -1856,7 +2017,7 @@ connectWs();
 connectCl();
 connectCb();
 void initLive();
-console.log(`[dom] рынков найдено: ${markets.size}`);
+console.log(`[dom] рынков найдено: ${markets.size} (окон в списке: ${mktAll.size})`);
 setInterval(() => { void refreshMarkets().then(() => { connectWs(); prune(); }); }, 10_000);
 if (MOCK) setInterval(mockStep, 100);
 if (MOCK) setInterval(mockCl, 120);
