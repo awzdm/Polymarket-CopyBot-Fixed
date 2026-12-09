@@ -767,7 +767,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v9</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v10</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -914,7 +914,7 @@ function rpost(p,b,cb){
 function pollLive(){
   var t0=performance.now();
   fetch("/api/live?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(M?M.slug:"")+"&since="+Math.max(0,lastEv)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
-    PING_C=Math.round(performance.now()-t0);LIVE.ordMs=j.ordMs;
+    PING_C=Math.round(performance.now()-t0);LIVE.ordMs=j.ordMs;LIVE.mktMs=j.mktMs;LIVE.limMs=j.limMs;
     if(j.tpsl)LIVE.tpsl=j.tpsl;
     if(typeof j.evMax==="number"){
       if(lastEv<0)lastEv=j.evMax;
@@ -1315,12 +1315,14 @@ function draw(tok,dt){
     }
   }
   var TT=REAL?LIVE.tpsl[tok]:(S&&S.tpsl?S.tpsl[tok]:null);
+  v._pl=[];
   if(TT&&pp&&pp.n>0){
-    [[TT.tp,"ТП","36,200,125"],[TT.sl,"СЛ","240,70,85"]].forEach(function(z){
+    [[TT.tp,"*TP*"],[TT.sl,"*SL*"]].forEach(function(z){
       if(!z[0])return;var ty2=H/2-(z[0]-v.cen)*RH;if(ty2<-RH||ty2>H+RH)return;
-      ctx.save();ctx.setLineDash([6,3]);ctx.strokeStyle="rgba("+z[2]+",.95)";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(0,ty2);ctx.lineTo(W,ty2);ctx.stroke();ctx.restore();
-      ctx.fillStyle="rgb("+z[2]+")";ctx.beginPath();rrect(ctx,ox+2,ty2-RH/2+1,OW-4,RH-2,3);ctx.fill();
-      ctx.fillStyle="#fff";ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="center";ctx.fillText(z[1]+" "+z[0],ox+OW/2,ty2);ctx.font=fs+"px "+FAM;
+      var pv=pp.n*(z[0]-pp.avg)/100;
+      ctx.fillStyle="rgba(196,168,72,.45)";ctx.fillRect(vx0,ty2-RH/2,W-vx0,RH);
+      ctx.save();ctx.setLineDash([5,3]);ctx.strokeStyle="rgba(214,186,90,.9)";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,ty2);ctx.lineTo(W,ty2);ctx.stroke();ctx.restore();
+      v._pl.push([ty2,(pv>=0?"+":"-")+Math.abs(pv).toFixed(2),pv>=0,z[1]]);
     });
   }
   // разделители колонок и линии спреда
@@ -1362,6 +1364,17 @@ function draw(tok,dt){
   ctx.fillStyle=dl>=0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.fillText("Δ "+(dl>=0?"+":"")+dl.toFixed(1)+"%",8,52);
   if(M){var lf=Math.max(0,Math.round((M.closeMs-(nowMs+skew))/1000));ctx.fillStyle=C.tx;ctx.fillText(Math.floor(lf/60)+":"+pad(lf%60),8,68)}
   ctx.font=fs+"px "+FAM;
+  // метки тейка/стопа слева от лесенки: [сколько будет] [*TP*/*SL*] — поверх пузырей
+  if(v._pl&&v._pl.length){
+    ctx.font="bold "+fs+"px "+FAM;ctx.textBaseline="middle";ctx.textAlign="center";
+    v._pl.forEach(function(z){
+      var w2=ctx.measureText(z[3]).width+12,w1=ctx.measureText(z[1]).width+12,x2=vx0-4-w2,x1=x2-4-w1;
+      ctx.fillStyle="rgb(200,172,110)";ctx.beginPath();rrect(ctx,x2,z[0]-RH/2+1,w2,RH-2,3);ctx.fill();
+      ctx.fillStyle=z[2]?"rgb(92,214,150)":"rgb(232,116,124)";ctx.beginPath();rrect(ctx,x1,z[0]-RH/2+1,w1,RH-2,3);ctx.fill();
+      ctx.fillStyle="#1a1405";ctx.fillText(z[3],x2+w2/2,z[0]);ctx.fillText(z[1],x1+w1/2,z[0]);
+    });
+    ctx.font=fs+"px "+FAM;
+  }
 }
 
 var lastT=performance.now();
@@ -1634,9 +1647,9 @@ function ui(){
       th+='<div class="tr '+bg+'"><i class="bar" style="width:'+w.toFixed(0)+'%;background:rgba('+cc+',.30)"></i><span class="t">'+hms(t.t)+'</span><span class="chip '+t.tok+'">'+t.tok+'</span><span class="'+(t.side==="BUY"?"buy":"sell")+'">'+(t.side==="BUY"?"КУП":"ПРОД")+'</span><span class="px">'+Math.round(t.px*100)+'¢</span><span class="sz">'+k(t.sz)+(t.n>1?'<small>×'+t.n+'</small>':'')+'</span><span class="usd">$'+k(u)+'</span></div>'}
     el("tape").innerHTML=th||'<div class="note">Сделок в этом окне пока нет'+((FEED&&!FEED.ws)?' (лента Polymarket не подключена)':'')+'</div>';
   }
-  var pg=(PING_C!==null?" · пинг "+PING_C+" мс":"");
+  var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"+pg});
-  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс":"")+" · бумага: "+money(PAPER.real);
+  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
 }
 
@@ -1680,7 +1693,7 @@ const lPos = new Map<string, { n: number; avg: number }>(); // avg — в дол
 const lRl = new Map<string, number>();
 let lReal = 0;
 let liveQ: Promise<unknown> = Promise.resolve();
-let lastOrdMs: number | null = null;
+let lastOrdMs: number | null = null, lastMktMs: number | null = null, lastLimMs: number | null = null;
 const lTrig = new Map<string, { tp: number | null; sl: number | null; tok: "Up" | "Down"; key: string; slug: string }>();
 interface LEv { id: number; kind: string; msg: string }
 const lEvents: LEv[] = [];
@@ -1776,7 +1789,7 @@ function liveState(key: string, slug: string, since: number): any {
   const tpsl: any = { Up: { tp: null, sl: null }, Down: { tp: null, sl: null } };
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
-  return { on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -1809,7 +1822,7 @@ async function liveOrder(b: any): Promise<any> {
     const r = await clobSvc.placeGtcLimitOrder({ tokenId, side: sd, price: q / 100, size: n, offsetPct: 0 });
     if (!r.orderId) throw new Error("биржа не вернула номер ордера");
     lOrders.push({ id: r.orderId, slug: mk.m.eventSlug, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
-    lastOrdMs = Date.now() - tOrd0;
+    lastOrdMs = lastLimMs = Date.now() - tOrd0;
     return { ok: true, ms: lastOrdMs, msg: `Лимитка ${side === "BUY" ? "на покупку" : "на продажу"} ${tok} ${n} @ ${q}¢ выставлена` };
   }
   // рыночный (FAK)
@@ -1820,7 +1833,7 @@ async function liveOrder(b: any): Promise<any> {
     const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), bestAsk / 100);
     if (f.sh <= 0) throw new Error("не исполнилось (деньги не потрачены)");
     applyL(tokenId, "BUY", f.avg, f.sh);
-    lastOrdMs = Date.now() - tOrd0;
+    lastOrdMs = lastMktMs = Date.now() - tOrd0;
     return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢ (${lastOrdMs} мс)`, fill: { px: f.avg * 100, n: f.sh } };
   }
   const have = lPos.get(tokenId);
@@ -1834,7 +1847,7 @@ async function liveOrder(b: any): Promise<any> {
       const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ref);
       if (f.sh <= 0) throw new Error("не исполнилось");
       applyL(tokenId, "SELL", f.avg, f.sh);
-      lastOrdMs = Date.now() - tOrd0;
+      lastOrdMs = lastMktMs = Date.now() - tOrd0;
       return { ok: true, ms: lastOrdMs, msg: `Продано ${tok} ${f.sh.toFixed(2)} @ ${(f.avg * 100).toFixed(1)}¢ (${lastOrdMs} мс)`, fill: { px: f.avg * 100, n: f.sh } };
     } catch (e) {
       lastErr = (e as Error).message;
