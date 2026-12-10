@@ -417,7 +417,13 @@ function clTick(short: string, px: number, tms: number): void {
   const bt = Math.floor(tms / CL_TF) * CL_TF;
   const a = s.candles;
   const last = a[a.length - 1];
-  if (!last || bt > last.t) { a.push({ t: bt, o: px, h: px, l: px, c: px }); if (a.length > 900) a.shift(); }
+  if (!last || bt > last.t) {
+    // Цена старта окна у Polymarket = последняя цена Chainlink на границе окна, а не первый тик после неё.
+    // Поэтому открытие новой свечи = закрытие предыдущей (если нет тика ровно на границе) — иначе цвет свечи расходится с итогом.
+    let o = px;
+    if (last && last.t === bt - CL_TF && tms !== bt) o = last.c;
+    a.push({ t: bt, o, h: Math.max(o, px), l: Math.min(o, px), c: px }); if (a.length > 900) a.shift();
+  }
   else if (bt === last.t) { if (px > last.h) last.h = px; if (px < last.l) last.l = px; last.c = px; }
   else {
     for (let i = a.length - 2; i >= 0; i--) {
