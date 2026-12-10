@@ -42,10 +42,6 @@ const FAST_SNAPSHOT_MAX_AGE_MS = 2000;
 const FAST_META_MAX_AGE_MS = 4 * 60 * 1000;
 /** warmMeta обновляет метаданные токена, только если им больше этого. */
 const WARM_META_REFRESH_MS = 2 * 60 * 1000;
-/** v10: для лимитных ордеров (GTC) берём метаданные из кэша, если они не старше этого (раньше всегда шли за ними в REST при промахе кэша). */
-const GTC_META_MAX_AGE_MS = 10 * 60 * 1000;
-/** v10: сколько токенов греем одновременно. */
-const WARM_PARALLEL = 6;
 
 export interface MarketMeta {
   tickSize: string;
@@ -57,8 +53,6 @@ export class ClobService {
   private client: ClobClient;
   private logger: Logger;
   private metaCache = new Map<string, { meta: MarketMeta; ts: number }>();
-  // v10: токены, для которых мы уже «прогрели» внутренние кэши самого клиента (tick size / neg-risk / комиссия)
-  private primed = new Set<string>();
   // Сохраняем креды, чтобы отдать их наружу для авторизации в userStream
   // (реальный User Stream Polymarket для подтверждения сделок ончейн).
   private creds: ApiKeyCreds;
@@ -197,63 +191,22 @@ export class ClobService {
   }
 
   /**
-   * v10: «прогрев» внутренних кэшей самого клиента Polymarket. Перед первым ордером по новому токену клиент сам ходит в REST
-   * за tick size / neg-risk / комиссией (по одному запросу, друг за другом) — это и есть секунда на первой лимитке нового окна.
-   * Здесь мы делаем эти запросы заранее, параллельно. Вызываются только те методы, которые реально есть в установленной версии клиента.
-   */
-  private async primeClient(tokenId: string): Promise<void> {
-    if (this.primed.has(tokenId)) return;
-    const c = this.client as any;
-    const jobs: Array<Promise<unknown>> = [];
-    for (const name of ["getTickSize", "getNegRisk", "getFeeRateBps"]) {
-      if (typeof c[name] === "function") {
-        jobs.push(Promise.resolve().then(() => c[name](tokenId)).catch(() => undefined));
-      }
-    }
-    await Promise.all(jobs);
-    this.primed.add(tokenId);
-  }
-
-  /**
    * Заранее подгружает метаданные рынков (tick size, neg-risk, мин. размер) для списка токенов, чтобы быстрый путь покупки
    * не ходил за ними перед ордером. Безопасно звать часто: уже свежие токены пропускаются. Ошибки глушатся.
-   * v10: грузим параллельно (по WARM_PARALLEL токенов сразу, а не по одному) и заодно прогреваем кэши самого клиента.
    */
   async warmMeta(tokenIds: string[]): Promise<void> {
-    const todo = [...new Set(tokenIds)].filter((id) => {
+    for (const id of tokenIds) {
       const cached = this.metaCache.get(id);
-      const fresh = cached && Date.now() - cached.ts < WARM_META_REFRESH_MS;
-      return !fresh || !this.primed.has(id);
-    });
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < todo.length) {
-        const id = todo[next++];
-        try {
-          const cached = this.metaCache.get(id);
-          if (!(cached && Date.now() - cached.ts < WARM_META_REFRESH_MS)) {
-            const ob = await this.client.getOrderBook(id);
-            this.metaCache.set(id, {
-              meta: { tickSize: String(ob.tick_size), minOrderSize: Number(ob.min_order_size), negRisk: Boolean(ob.neg_risk) },
-              ts: Date.now(),
-            });
-          }
-          await this.primeClient(id);
-        } catch {
-          // не страшно: перед ордером метаданные запросятся обычным путём
-        }
+      if (cached && Date.now() - cached.ts < WARM_META_REFRESH_MS) continue;
+      try {
+        const ob = await this.client.getOrderBook(id);
+        this.metaCache.set(id, {
+          meta: { tickSize: String(ob.tick_size), minOrderSize: Number(ob.min_order_size), negRisk: Boolean(ob.neg_risk) },
+          ts: Date.now(),
+        });
+      } catch {
+        // не страшно: перед ордером метаданные запросятся обычным путём
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(WARM_PARALLEL, todo.length) }, worker));
-  }
-
-  /** v10: дешёвый запрос раз в несколько секунд — соединение с биржей не засыпает, и первый ордер не платит за новое TLS-соединение. */
-  async keepWarm(): Promise<void> {
-    try {
-      const c = this.client as any;
-      if (typeof c.getServerTime === "function") await c.getServerTime();
-    } catch {
-      // не страшно
     }
   }
 
@@ -313,9 +266,6 @@ export class ClobService {
    * "bid в коридоре цены" (например, «Запас»): так бот входит ровно в тех
    * ситуациях, по которым собрана статистика.
    *
-   * v10: быстрый путь (по снимку стакана из потока, без REST-запроса стакана) теперь работает и для SELL — выход из позиции
-   * (стоп/тейк) тоже не ждёт лишний запрос.
-   *
    * Возвращает также orderId — нужен, чтобы затем дождаться финального
    * ончейн-подтверждения через userStream.waitForConfirmation(orderId, ...).
    */
@@ -327,7 +277,7 @@ export class ClobService {
     maxSlippagePct?: number; // буфер сверх живого best ask/bid, default 0.5%
     maxBuyPrice?: number; // ЖЁСТКИЙ потолок для BUY — не покупать, если живой ask уже выше
     minBidPrice?: number; // для BUY — не входить, если живой bid ниже этой цены (или bid нет)
-    snapshot?: OrderSnapshot; // v4: свежий снимок стакана из потока — позволяет пропустить REST-запрос стакана (быстрый путь; с v10 и для SELL)
+    snapshot?: OrderSnapshot; // v4: свежий снимок стакана из потока — позволяет пропустить REST-запрос стакана (быстрый путь, только BUY)
     priceAtCap?: boolean; // v4: ставить цену FAK-ордера ровно на maxBuyPrice (а не на live ask + буфер)
     cleanAmount?: boolean; // v9: сумма ордера в долларах округляется до центов (диагностика/обход отказа подписи)
     allowBelowMin?: boolean; // v5: ТОЛЬКО для «лаб проба» — не блокировать ордер меньше минимального размера у нас (пусть решает биржа). В обычной торговле не используется.
@@ -520,8 +470,6 @@ export class ClobService {
    * GTC (Good-Till-Cancelled) limit order — используется, только если
    * захочешь вернуть отдельную лимитку на выход. Сейчас в основной
    * стратегии (fastflip.ts) не вызывается — позиция держится до резолва.
-   *
-   * v10: метаданные рынка берутся из кэша (прогретого warmMeta), а не из REST при каждом промахе; в ответ добавлен timing.
    */
   async placeGtcLimitOrder(params: {
     tokenId: string;
@@ -530,12 +478,10 @@ export class ClobService {
     size: number;
     offsetPct?: number;
     allowBelowMin?: boolean; // v32: ТОЛЬКО для «лаб проба лимит» — не блокировать маленький ордер у нас, пусть решает биржа
-  }): Promise<{ status: string; orderId?: string; filledSize?: string; filledUsdc?: string; timing?: { metaMs: number; postMs: number } }> {
+  }): Promise<{ status: string; orderId?: string; filledSize?: string; filledUsdc?: string }> {
     const { tokenId, side, size } = params;
 
-    const tMeta = Date.now();
-    const meta = this.peekMeta(tokenId, GTC_META_MAX_AGE_MS) ?? (await this.getMarketMeta(tokenId));
-    const metaMs = Date.now() - tMeta;
+    const meta = await this.getMarketMeta(tokenId);
 
     const offsetPct = params.offsetPct ?? 2;
     const rawOffsetPrice =
@@ -554,7 +500,6 @@ export class ClobService {
       );
     }
 
-    const tPost = Date.now();
     const resp = await this.client.createAndPostOrder(
       {
         ...(orderIdField(tokenId) as any),
@@ -568,7 +513,6 @@ export class ClobService {
       },
       OrderType.GTC,
     );
-    const postMs = Date.now() - tPost;
 
     this.logger.info("GTC limit order submitted", {
       tokenId,
@@ -577,8 +521,6 @@ export class ClobService {
       offsetPct,
       referencePrice: params.price,
       size,
-      metaMs,
-      postMs,
       response: resp,
     });
 
@@ -602,7 +544,6 @@ export class ClobService {
       orderId: respAny.orderID,
       filledSize: respAny.makingAmount,
       filledUsdc: respAny.takingAmount,
-      timing: { metaMs, postMs },
     };
   }
   async getOrder(orderId: string) {
