@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v25</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v26</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1790,6 +1790,17 @@ function pushEv(kind: string, msg: string): void { lEvents.push({ id: ++evSeq, k
 
 /** Ответ биржи на рыночный ордер округлён по цене ордера, а не по настоящему исполнению (70.0¢ вместо реальных 71.1¢ и т.п.).
  *  Через пару секунд берём настоящие сделки из журнала Polymarket и поправляем цену входа / результат на разницу. */
+/** Старое API данных Polymarket (v1) отключено 2 ноября 2026 (отвечает HTTP 410). Работаем с v2: ответ в {data:[…]}, поля snake_case. */
+async function dapi(path: string): Promise<any[]> {
+  const r = await fetch("https://data-api.polymarket.com" + path, { signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j: any = await r.json();
+  return Array.isArray(j) ? j : (Array.isArray(j?.data) ? j.data : []);
+}
+const rowTok = (x: any): string => String(x.token_id ?? x.asset ?? "");
+const rowUsd = (x: any): number => (x.usdcSize !== undefined ? Number(x.usdcSize) : Number(x.size) * Number(x.price));
+const rowKey = (x: any): string => String(x.transaction_hash ?? x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price);
+const TRADES_Q = (n: number): string => `/v2/trades?user=${FUNDER_ADDR}&taker_only=false&limit=${n}`;
 const claimedTr = new Set<string>();
 async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, t1: number, recSh: number, recUsd: number, tok: string): Promise<void> {
   if (MOCK || !FUNDER_ADDR || !(recSh > 0)) return;
@@ -1797,17 +1808,15 @@ async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, 
   for (let k = 0; k < 9; k++) {
     await new Promise((r) => setTimeout(r, k === 0 ? 2500 : 5000));
     try {
-      const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&type=TRADE&limit=100&sortBy=TIMESTAMP&sortDirection=DESC`, { signal: AbortSignal.timeout(6000) });
-      if (!r.ok) { dbg = "журнал биржи ответил HTTP " + r.status; continue; }
-      const arr: any[] = await r.json();
-      dbg = `строк в журнале: ${Array.isArray(arr) ? arr.length : "не список"}, по этому токену: ${Array.isArray(arr) ? arr.filter((x) => String(x.asset ?? "") === tokenId).length : 0}, поля: ${Array.isArray(arr) && arr[0] ? Object.keys(arr[0]).join(",") : "—"}`;
-      const rows = arr.filter((x) => String(x.asset ?? "") === tokenId && String(x.side ?? "").toUpperCase() === side
+      const arr: any[] = await dapi(TRADES_Q(100));
+      dbg = `строк в журнале: ${Array.isArray(arr) ? arr.length : "не список"}, по этому токену: ${Array.isArray(arr) ? arr.filter((x) => rowTok(x) === tokenId).length : 0}, поля: ${Array.isArray(arr) && arr[0] ? Object.keys(arr[0]).join(",") : "—"}`;
+      const rows = arr.filter((x) => rowTok(x) === tokenId && String(x.side ?? "").toUpperCase() === side
         && Number(x.timestamp) * 1000 >= t0 - 2000 && Number(x.timestamp) * 1000 <= t1 + 5000
-        && !claimedTr.has(String(x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price)));
+        && !claimedTr.has(rowKey(x)));
       let sh = 0, usd = 0;
-      for (const x of rows) { sh += Number(x.size); usd += Number(x.usdcSize); }
+      for (const x of rows) { sh += Number(x.size); usd += rowUsd(x); }
       if (!(sh >= recSh * 0.97) || !Number.isFinite(usd) || !(usd > 0)) continue; // сделки ещё не видны целиком
-      for (const x of rows) claimedTr.add(String(x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price));
+      for (const x of rows) claimedTr.add(rowKey(x));
       const corr = usd - recUsd * (sh / recSh);
       if (Math.abs(corr) < 0.004) return;
       const p = lPos.get(tokenId);
@@ -1821,7 +1830,7 @@ async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, 
       }
       pushEv("info", `Уточнено по бирже: ${side === "BUY" ? "куплено" : "продано"} ${tok} ${sh.toFixed(2)} шт на $${usd.toFixed(2)} (≈${(usd / sh * 100).toFixed(1)}¢), поправка ${corr >= 0 ? "+" : ""}${corr.toFixed(3)}$`);
       return;
-    } catch (e) { dbg = "ошибка запроса: " + (e as Error).message; }
+    } catch (e) { dbg = "журнал биржи: " + (e as Error).message; }
   }
   pushEv("info", `Не удалось уточнить ${side === "BUY" ? "покупку" : "продажу"} по журналу биржи (${dbg})`);
 }
@@ -1932,16 +1941,15 @@ setInterval(() => { void syncBal(); }, 5000);
 async function syncPositions(): Promise<void> {
   if (!clobSvc || MOCK || !FUNDER_ADDR) return;
   try {
-    const r = await fetch(`https://data-api.polymarket.com/positions?user=${FUNDER_ADDR}&sizeThreshold=0.01&limit=300`, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return;
-    const arr: any[] = await r.json();
+    const arr: any[] = await dapi(`/v2/positions?user=${FUNDER_ADDR}&limit=500`);
+    if (arr.length && !arr.some((x) => rowTok(x))) return; // формат ответа не узнали — позиции не трогаем
     const known = new Set<string>();
     for (const m of mktAll.values()) { known.add(m.m.upTokenId); known.add(m.m.downTokenId); }
     const seen = new Set<string>();
     for (const x of arr) {
-      const id = String(x.asset ?? "");
+      const id = rowTok(x);
       if (!known.has(id)) continue;
-      const size = Number(x.size), avg = Number(x.avgPrice);
+      const size = Number(x.current_size ?? x.size), avg = Number(x.avg_price ?? x.avgPrice);
       if (!(size > 0)) continue;
       seen.add(id);
       if (Date.now() - (lastFillAt.get(id) ?? 0) < 15_000) continue; // свежую сделку не перетираем — API отстаёт на несколько секунд
@@ -2239,16 +2247,14 @@ async function syncExAct(): Promise<void> {
   if (exActBusy || !armed || !FUNDER_ADDR || MOCK || exActStart === 0) return;
   exActBusy = true;
   try {
-    const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&type=TRADE&limit=500&sortBy=TIMESTAMP&sortDirection=DESC`, { signal: AbortSignal.timeout(6000) });
-    if (!r.ok) return;
-    const arr: any[] = await r.json();
+    const arr: any[] = await dapi(TRADES_Q(500));
     arr.reverse();
     arr.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
     const pos = new Map<string, { n: number; cost: number }>();
     let pnl = 0, cnt = 0;
     for (const x of arr) {
-      const id = String(x.asset ?? "");
-      const size = Number(x.size), usd = Number(x.usdcSize);
+      const id = rowTok(x);
+      const size = Number(x.size), usd = rowUsd(x);
       if (!id || !(size > 0) || !Number.isFinite(usd)) continue;
       const p = pos.get(id) ?? { n: 0, cost: 0 };
       if (String(x.side).toUpperCase() === "BUY") { p.n += size; p.cost += usd; }
