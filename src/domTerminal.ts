@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v26</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v27</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1800,7 +1800,7 @@ async function dapi(path: string): Promise<any[]> {
 const rowTok = (x: any): string => String(x.token_id ?? x.asset ?? "");
 const rowUsd = (x: any): number => (x.usdcSize !== undefined ? Number(x.usdcSize) : Number(x.size) * Number(x.price));
 const rowKey = (x: any): string => String(x.transaction_hash ?? x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price);
-const TRADES_Q = (n: number): string => `/v2/trades?user=${FUNDER_ADDR}&taker_only=false&limit=${n}`;
+const TRADES_Q = (n: number, startSec: number): string => `/v2/trades?user=${FUNDER_ADDR}&taker_only=false&limit=${n}&start=${Math.max(0, Math.floor(startSec))}`;
 const claimedTr = new Set<string>();
 async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, t1: number, recSh: number, recUsd: number, tok: string): Promise<void> {
   if (MOCK || !FUNDER_ADDR || !(recSh > 0)) return;
@@ -1808,7 +1808,7 @@ async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, 
   for (let k = 0; k < 9; k++) {
     await new Promise((r) => setTimeout(r, k === 0 ? 2500 : 5000));
     try {
-      const arr: any[] = await dapi(TRADES_Q(100));
+      const arr: any[] = await dapi(TRADES_Q(1000, t0 / 1000 - 300));
       dbg = `строк в журнале: ${Array.isArray(arr) ? arr.length : "не список"}, по этому токену: ${Array.isArray(arr) ? arr.filter((x) => rowTok(x) === tokenId).length : 0}, поля: ${Array.isArray(arr) && arr[0] ? Object.keys(arr[0]).join(",") : "—"}`;
       const rows = arr.filter((x) => rowTok(x) === tokenId && String(x.side ?? "").toUpperCase() === side
         && Number(x.timestamp) * 1000 >= t0 - 2000 && Number(x.timestamp) * 1000 <= t1 + 5000
@@ -2247,7 +2247,7 @@ async function syncExAct(): Promise<void> {
   if (exActBusy || !armed || !FUNDER_ADDR || MOCK || exActStart === 0) return;
   exActBusy = true;
   try {
-    const arr: any[] = await dapi(TRADES_Q(500));
+    const arr: any[] = await dapi(TRADES_Q(1000, exActStart - 3600));
     arr.reverse();
     arr.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
     const pos = new Map<string, { n: number; cost: number }>();
