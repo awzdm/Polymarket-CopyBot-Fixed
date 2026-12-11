@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v28</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -923,12 +923,12 @@ function pollLive(){
   fetch("/api/live?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(M?M.slug:"")+"&since="+Math.max(0,lastEv)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
     PING_C=Math.round(performance.now()-t0);LIVE.ordMs=j.ordMs;LIVE.mktMs=j.mktMs;LIVE.limMs=j.limMs;
     if(j.tpsl)LIVE.tpsl=j.tpsl;
-    LIVE.pend=j.pend||[];LIVE.act=j.act||null;
+    LIVE.pend=j.pend||[];
     if(typeof j.evMax==="number"){
       if(lastEv<0)lastEv=j.evMax;
       else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
-    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl){var tx=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);if(j.drift&&tx){var dq=j.drift.eq,dr=j.drift.real;tx+=" · с входа реала: по деп "+(dq>=0?"+":"")+dq.toFixed(2)+" / терминал "+(dr>=0?"+":"")+dr.toFixed(2);if(j.drift.turn>1){var gp=(dr-dq),pc=gp/j.drift.turn*100;tx+=" · оборот $"+j.drift.turn.toFixed(0)+" · разница $"+gp.toFixed(2)+" ("+pc.toFixed(2)+"% оборота)"}bl.title="«по деп» — как изменились деньги на счёте (с учётом купленных акций по цене входа); «терминал» — прибыль, которую посчитал терминал. Разница = комиссии биржи и проскальзывание, её терминал сам не видит. Точнее всего сравнивать, когда нет открытых поз."}if(j.act&&tx){tx+=" · БИРЖА (как на Polymarket): "+(j.act.pnl>=0?"+":"")+j.act.pnl.toFixed(2)+" ("+j.act.n+" закр.)"}bl.textContent=tx}LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;LIVE.eq=(j.drift&&typeof j.drift.eq==="number")?j.drift.eq:null;
+    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}});
     if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
@@ -955,15 +955,7 @@ function realOrder(tok,side,kind,n,q,topup,exit){
 setInterval(pollLive,1000);pollLive();
 function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
 var toastT=null;
-var TLOG=[];try{TLOG=JSON.parse(localStorage.getItem("tlog1")||"[]")}catch(e){}
-function tlogAdd(msg){var d=new Date(),p=function(x){return(x<10?"0":"")+x};TLOG.push(p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"  "+msg);if(TLOG.length>300)TLOG.shift();try{localStorage.setItem("tlog1",JSON.stringify(TLOG))}catch(e){}var ta=document.getElementById("tlogTa");if(ta&&ta.parentNode.style.display==="block"){ta.value=TLOG.slice().reverse().join("\n")}}
-(function(){var w=document.createElement("div");w.style.cssText="display:none;position:fixed;right:12px;top:48px;width:520px;max-width:92vw;z-index:99999;background:#10151c;border:1px solid #3a4656;border-radius:8px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.6)";w.innerHTML='<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><b style="color:#cfd8e3;flex:1">Все сообщения (новые сверху)</b><button class="btn" id="tlogCopy">копировать</button><button class="btn" id="tlogClear">очистить</button><button class="btn" id="tlogX">✕</button></div><textarea id="tlogTa" readonly style="width:100%;height:340px;background:#0b0f14;color:#cfd8e3;border:1px solid #2a3340;border-radius:6px;font:12px monospace;padding:6px;box-sizing:border-box"></textarea>';document.body.appendChild(w);
-var ta=w.querySelector("#tlogTa");function show(){w.style.display="block";ta.value=TLOG.slice().reverse().join("\n")}
-w.querySelector("#tlogX").onclick=function(){w.style.display="none"};
-w.querySelector("#tlogClear").onclick=function(){TLOG=[];try{localStorage.removeItem("tlog1")}catch(e){}ta.value=""};
-w.querySelector("#tlogCopy").onclick=function(){ta.select();try{document.execCommand("copy")}catch(e){}};
-var b=document.createElement("button");b.className="btn";b.id="bLog";b.textContent="📜 лог";b.title="все всплывающие сообщения (покупки, продажи, ошибки) — можно скопировать";var h=document.getElementById("bHelp");h.parentNode.insertBefore(b,h);b.onclick=function(){if(w.style.display==="block")w.style.display="none";else show()}})();
-function toast(msg){tlogAdd(msg);var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},2400)}
+function toast(msg){var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
 function applyFill(S,tok,side,p,n,kind){
@@ -1449,9 +1441,9 @@ function finUI(){
   var S=PS(),un=0,i,r,cl=0,w=0,sum=0,best=0,worst=0;
   if(S){["Up","Down"].forEach(function(t){var ps=S.pos[t],v=V[t];if(ps.n!==0&&v.have){var mk=ps.n>0?v.bb:v.ba;un+=ps.n*(mk-ps.avg)/100}})}
   for(i=0;i<PAPER.log.length;i++){r=PAPER.log[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
-  var tot=(REAL?(LIVE.eq!=null?LIVE.eq:LIVE.real):PAPER.real)+un;
+  var tot=(REAL?LIVE.real:PAPER.real)+un;
   el("fTot").className="finbig "+(tot>=0?"pos":"neg");el("fTot").textContent=money(tot);
-  var rl0=REAL?(LIVE.eq!=null?LIVE.eq:LIVE.real):PAPER.real;el("fReal").innerHTML=(REAL?(LIVE.eq!=null?'РЕАЛ · по счёту ':'РЕАЛ '):'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
+  var rl0=REAL?LIVE.real:PAPER.real;el("fReal").innerHTML=(REAL?'РЕАЛ ':'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
   el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
   el("fStat").textContent="закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
   el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
@@ -1743,7 +1735,7 @@ interface LOrd { id: string; slug: string; tokenId: string; tok: "Up" | "Down"; 
 const lOrders: LOrd[] = [];
 const lPos = new Map<string, { n: number; avg: number; rlp?: number }>(); // avg — в долях (0..1); rlp — зафиксировано $ по текущей позиции (частичные закрытия)
 const lRl = new Map<string, number>();
-let lReal = 0, lTurn = 0;
+let lReal = 0;
 let liveQ: Promise<unknown> = Promise.resolve();
 const tokQ = new Map<string, Promise<unknown>>();
 /** Ордера по одному токену идут строго по очереди, а по разным (Up и Down) — одновременно: выход из двух поз не ждёт друг друга. */
@@ -1788,90 +1780,9 @@ const lEvents: LEv[] = [];
 let evSeq = 0;
 function pushEv(kind: string, msg: string): void { lEvents.push({ id: ++evSeq, kind, msg }); while (lEvents.length > 50) lEvents.shift(); }
 
-/** Ответ биржи на рыночный ордер округлён по цене ордера, а не по настоящему исполнению (70.0¢ вместо реальных 71.1¢ и т.п.).
- *  Через пару секунд берём настоящие сделки из журнала Polymarket и поправляем цену входа / результат на разницу. */
-/** Старое API данных Polymarket (v1) отключено 2 ноября 2026 (отвечает HTTP 410). Работаем с v2: ответ в {data:[…]}, поля snake_case. */
-async function dapi(path: string): Promise<any[]> {
-  const r = await fetch("https://data-api.polymarket.com" + path, { signal: AbortSignal.timeout(6000) });
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  const j: any = await r.json();
-  return Array.isArray(j) ? j : (Array.isArray(j?.data) ? j.data : []);
-}
-const rowTok = (x: any): string => String(x.token_id ?? x.asset ?? "");
-const rowUsd = (x: any): number => (x.usdcSize !== undefined ? Number(x.usdcSize) : Number(x.size) * Number(x.price));
-const rowKey = (x: any): string => String(x.transaction_hash ?? x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price);
-const TRADES_Q = (n: number, startSec: number): string => `/v2/trades?user=${FUNDER_ADDR}&taker_only=false&limit=${n}&start=${Math.max(0, Math.floor(startSec))}`;
-const claimedTr = new Set<string>();
-/** Настоящие сделки по ордеру — прямо с биржи (CLOB getTrades: появляются сразу, без задержки журнала). Для рыночного ордера берём сделки «тейкера» и считаем по каждому встречному ордеру: сколько акций и по какой цене. */
-async function fillFromClob(tokenId: string, side: "BUY" | "SELL", t0: number): Promise<{ sh: number; usd: number; keys: string[]; n: number }> {
-  const c: any = (clobSvc as any)?.client;
-  if (!c || typeof c.getTrades !== "function") throw new Error("у клиента биржи нет getTrades");
-  const r: any = await c.getTrades({ asset_id: tokenId, after: String(Math.floor(t0 / 1000) - 30) }, true);
-  const arr: any[] = Array.isArray(r) ? r : (Array.isArray(r?.data) ? r.data : []);
-  let sh = 0, usd = 0, n = 0; const keys: string[] = [];
-  for (const x of arr) {
-    if (String(x.side ?? "").toUpperCase() !== side) continue;
-    if (x.trader_side !== undefined && String(x.trader_side).toUpperCase() !== "TAKER") continue;
-    const mt = Number(x.match_time);
-    if (Number.isFinite(mt) && mt > 1e9 && mt * 1000 < t0 - 5000) continue;
-    const key = "c|" + String(x.id ?? x.transaction_hash ?? "") + "|" + String(x.size);
-    if (claimedTr.has(key)) continue;
-    let s1 = 0, u1 = 0;
-    if (Array.isArray(x.maker_orders) && x.maker_orders.length) {
-      for (const m of x.maker_orders) { const a = Number(m.matched_amount), p = Number(m.price); if (a > 0 && p > 0) { s1 += a; u1 += a * p; } }
-    }
-    if (!(s1 > 0)) { s1 = Number(x.size); u1 = s1 * Number(x.price); }
-    if (!(s1 > 0) || !Number.isFinite(u1)) continue;
-    sh += s1; usd += u1; n++; keys.push(key);
-  }
-  return { sh, usd, keys, n };
-}
-/** Ответ биржи на рыночный ордер округлён по цене ордера, а не по настоящему исполнению (70.0¢ вместо реальных 71.1¢ и т.п.).
- *  Берём настоящие сделки (сначала прямо с биржи, затем из журнала Polymarket) и поправляем цену входа / результат на разницу. */
-async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, t1: number, recSh: number, recUsd: number, tok: string, eventSlug: string): Promise<void> {
-  if (MOCK || !(recSh > 0)) return;
-  let dbg = "запрос не отправлялся";
-  const delays = [1500, ...Array(10).fill(3000), ...Array(15).fill(10000)];
-  for (let k = 0; k < delays.length; k++) {
-    await new Promise((r) => setTimeout(r, delays[k]));
-    let sh = 0, usd = 0; let keys: string[] = [];
-    try {
-      const c = await fillFromClob(tokenId, side, t0);
-      dbg = `биржа (CLOB): подходящих сделок ${c.n}, акций ${c.sh.toFixed(2)} из ${recSh.toFixed(2)}`;
-      if (c.sh >= recSh * 0.97) { sh = c.sh; usd = c.usd; keys = c.keys; }
-    } catch (e) { dbg = "биржа (CLOB): " + (e as Error).message; }
-    if (!(sh > 0) && FUNDER_ADDR) {
-      try {
-        const arr: any[] = await dapi(TRADES_Q(1000, t0 / 1000 - 300));
-        const mine = (x: any): boolean => rowTok(x) === tokenId || (String(x.event_slug ?? x.slug ?? "") === eventSlug && String(x.outcome ?? "").toLowerCase() === tok.toLowerCase());
-        dbg += ` · журнал: строк ${arr.length}, по рынку ${arr.filter(mine).length}`;
-        const rows = arr.filter((x) => mine(x) && String(x.side ?? "").toUpperCase() === side
-          && Number(x.timestamp) * 1000 >= t0 - 2000 && Number(x.timestamp) * 1000 <= t1 + 8000 && !claimedTr.has(rowKey(x)));
-        let s2 = 0, u2 = 0;
-        for (const x of rows) { s2 += Number(x.size); u2 += rowUsd(x); }
-        if (s2 >= recSh * 0.97 && Number.isFinite(u2) && u2 > 0) { sh = s2; usd = u2; keys = rows.map(rowKey); }
-      } catch (e) { dbg += " · журнал: " + (e as Error).message; }
-    }
-    if (!(sh > 0) || !(usd > 0)) continue;
-    for (const kk of keys) claimedTr.add(kk);
-    const corr = usd - recUsd * (sh / recSh);
-    if (Math.abs(corr) < 0.004) return;
-    const p = lPos.get(tokenId);
-    if (side === "BUY") {
-      if (p && p.n > 0.01) p.avg += corr / p.n; else { lReal -= corr; lRl.set(tokenId, (lRl.get(tokenId) ?? 0) - corr); }
-    } else {
-      lReal += corr; lRl.set(tokenId, (lRl.get(tokenId) ?? 0) + corr);
-      if (p && p.n > 0.01) p.rlp = (p.rlp ?? 0) + corr;
-    }
-    pushEv("info", `Уточнено по бирже: ${side === "BUY" ? "куплено" : "продано"} ${tok} ${sh.toFixed(2)} шт на $${usd.toFixed(2)} (≈${(usd / sh * 100).toFixed(1)}¢), поправка ${corr >= 0 ? "+" : ""}${corr.toFixed(3)}$`);
-    return;
-  }
-  pushEv("info", `Не удалось уточнить ${side === "BUY" ? "покупку" : "продажу"} (${dbg})`);
-}
 const lastFillAt = new Map<string, number>();
 function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): void {
   lastFillAt.set(tokenId, Date.now());
-  lTurn += px * n;
   const p = lPos.get(tokenId) ?? { n: 0, avg: 0 };
   const sign = side === "BUY" ? 1 : -1;
   let real = 0;
@@ -1958,32 +1869,30 @@ async function initLive(): Promise<void> {
 /** Позиции берём и с самой биржи (data-api): после перезапуска сервера или покупки вне терминала их можно продать кнопкой Д, и «хвосты» не теряются. */
 const FUNDER_ADDR = process.env.FUNDER_ADDRESS ?? process.env.PROFILE_ADDRESS ?? "";
 let posSyncOk = false;
-let balUsd: number | null = null, eq0: number | null = null, real0 = 0, turn0 = 0;
-function costBasis(): number { let c = 0; for (const p of lPos.values()) if (Math.abs(p.n) >= 0.01) c += Math.abs(p.n) * p.avg; return c; }
+let balUsd: number | null = null;
 async function syncBal(): Promise<void> {
   if (!clobSvc) return;
+  if (MOCK) { balUsd = 40; return; }
   try {
-    if (MOCK) balUsd = 40 + lReal; else {
     const r: any = await (clobSvc as any).client.getBalanceAllowance({ asset_type: "COLLATERAL" });
     const v = Number(r?.balance);
     if (Number.isFinite(v)) balUsd = v / 1e6;
-    }
   } catch { /* */ }
-  if (!armed) eq0 = null; else if (eq0 === null && balUsd !== null) { eq0 = balUsd + costBasis(); real0 = lReal; turn0 = lTurn; }
 }
 setInterval(() => { void syncBal(); }, 5000);
 async function syncPositions(): Promise<void> {
   if (!clobSvc || MOCK || !FUNDER_ADDR) return;
   try {
-    const arr: any[] = await dapi(`/v2/positions?user=${FUNDER_ADDR}&limit=500`);
-    if (arr.length && !arr.some((x) => rowTok(x))) return; // формат ответа не узнали — позиции не трогаем
+    const r = await fetch(`https://data-api.polymarket.com/positions?user=${FUNDER_ADDR}&sizeThreshold=0.01&limit=300`, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const arr: any[] = await r.json();
     const known = new Set<string>();
     for (const m of mktAll.values()) { known.add(m.m.upTokenId); known.add(m.m.downTokenId); }
     const seen = new Set<string>();
     for (const x of arr) {
-      const id = rowTok(x);
+      const id = String(x.asset ?? "");
       if (!known.has(id)) continue;
-      const size = Number(x.current_size ?? x.size), avg = Number(x.avg_price ?? x.avgPrice);
+      const size = Number(x.size), avg = Number(x.avgPrice);
       if (!(size > 0)) continue;
       seen.add(id);
       if (Date.now() - (lastFillAt.get(id) ?? 0) < 15_000) continue; // свежую сделку не перетираем — API отстаёт на несколько секунд
@@ -2016,7 +1925,7 @@ function liveState(key: string, slug: string, since: number): any {
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
   const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir }));
-  return { act: exAct, bal: balUsd, drift: eq0 !== null && balUsd !== null ? { eq: balUsd + costBasis() - eq0, real: lReal - real0, turn: lTurn - turn0 } : null, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -2059,7 +1968,7 @@ async function liveOrder(b: any): Promise<any> {
   if (side === "BUY") {
     // «no orders found to match» бывает, когда цена ушла на тик между стаканом и биржей — не сдаёмся: берём свежий ask и пробуем снова
     // (каждая следующая попытка допускает чуть более высокую цену, но не дороже ask+9¢ и в пределах лимита ордера DOM_MAX_USD)
-    let remainingB = n, got = 0, spent = 0, lastE = "", rawB = "";
+    let remainingB = n, got = 0, spent = 0, lastE = "";
     for (let k = 0; k < 7 && remainingB >= 1; k++) {
       const bkx = aggBook(tokenId);
       const askx = bkx && bkx.a.length ? bkx.a[0][0] : (k === 0 ? bestAsk : null);
@@ -2069,7 +1978,6 @@ async function liveOrder(b: any): Promise<any> {
       try {
         const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: askx / 100, size: remainingB, maxSlippagePct: 0.5, maxBuyPrice: capC / 100, priceAtCap: true, allowBelowMin: true, snapshot: k === 0 ? snapOf(tokenId) : undefined });
         const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), askx / 100);
-        rawB += `${r?.filledSize}/${r?.filledUsdc} `;
         if (f.sh <= 0) throw new Error("не исполнилось");
         applyL(tokenId, "BUY", f.avg, f.sh);
         got += f.sh; spent += f.sh * f.avg; remainingB -= f.sh;
@@ -2082,8 +1990,7 @@ async function liveOrder(b: any): Promise<any> {
     if (got > 0) {
       lastOrdMs = lastMktMs = Date.now() - tOrd0;
       const part = remainingB >= 1 ? ` · докупить не удалось ${remainingB.toFixed(0)} шт (${lastE})` : "";
-      void reconcileFill(tokenId, "BUY", tOrd0, Date.now(), got, spent, tok, mk.m.eventSlug);
-      return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} ${got.toFixed(2)} @ ${(spent / got * 100).toFixed(1)}¢ (${lastOrdMs} мс)${part} · биржа вернула: ${rawB.trim()}`, fill: { px: spent / got * 100, n: got } };
+      return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} ${got.toFixed(2)} @ ${(spent / got * 100).toFixed(1)}¢ (${lastOrdMs} мс)${part}`, fill: { px: spent / got * 100, n: got } };
     }
     throw new Error("не купилось: " + (lastE || "нет ответа"));
   }
@@ -2091,7 +1998,7 @@ async function liveOrder(b: any): Promise<any> {
   const have = lPos.get(tokenId);
   if (!have || have.n < 0.01) throw new Error("нет позиции по этому токену (ни в сделках терминала, ни на счёте Polymarket)");
   let remaining = Math.min(Number.isFinite(nRaw) && nRaw > 0 ? nRaw : have.n, have.n);
-  let sold = 0, usd = 0, lastErr = "", minErr = false, toppedUp = false, rawS = "";
+  let sold = 0, usd = 0, lastErr = "", minErr = false, toppedUp = false;
   const MINSZ = 5;
   for (let k = 0; k < 14 && remaining >= 0.01; k++) {
     const bk2 = aggBook(tokenId);
@@ -2101,7 +2008,6 @@ async function liveOrder(b: any): Promise<any> {
     try {
       const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ref, size: sz, maxSlippagePct: k < 2 ? 60 : 90, allowBelowMin: true, snapshot: k === 0 ? snapOf(tokenId) : undefined });
       const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ref);
-      rawS += `${r?.filledSize}/${r?.filledUsdc} `;
       if (f.sh <= 0) throw new Error("не исполнилось");
       applyL(tokenId, "SELL", f.avg, f.sh);
       sold += f.sh; usd += f.sh * f.avg; remaining -= f.sh;
@@ -2146,8 +2052,7 @@ async function liveOrder(b: any): Promise<any> {
     lastOrdMs = lastMktMs = Date.now() - tOrd0;
     const avgp = usd / sold;
     const left = remaining >= 0.01 ? ` · ОСТАЛОСЬ ${remaining.toFixed(2)} (${lastErr || "не хватило ликвидности"}) — нажми Д ещё раз` : "";
-    void reconcileFill(tokenId, "SELL", tOrd0, Date.now(), sold, usd, tok, mk.m.eventSlug);
-    return { ok: true, ms: lastOrdMs, msg: `Продано ${tok} ${sold.toFixed(2)} @ ${(avgp * 100).toFixed(1)}¢ (${lastOrdMs} мс)${left} · биржа вернула: ${rawS.trim()}`, fill: { px: avgp * 100, n: sold } };
+    return { ok: true, ms: lastOrdMs, msg: `Продано ${tok} ${sold.toFixed(2)} @ ${(avgp * 100).toFixed(1)}¢ (${lastOrdMs} мс)${left}`, fill: { px: avgp * 100, n: sold } };
   }
   throw new Error("продажа не прошла: " + lastErr + (minErr && !b.topup ? " · остаток меньше минимума биржи: нажми Shift+Д — докупит до минимума и продаст" : ""));
 }
@@ -2269,41 +2174,6 @@ function readBody(req: http.IncomingMessage): Promise<any> {
 }
 const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
 
-// ───────── результат по журналу самой биржи (как на Polymarket) ─────────
-let exActStart = 0;
-let exAct: { pnl: number; n: number } | null = null;
-let exActBusy = false;
-setInterval(() => {
-  if (armed && exActStart === 0) exActStart = Math.floor(Date.now() / 1000);
-  if (!armed) { exActStart = 0; exAct = null; }
-}, 500);
-async function syncExAct(): Promise<void> {
-  if (exActBusy || !armed || !FUNDER_ADDR || MOCK || exActStart === 0) return;
-  exActBusy = true;
-  try {
-    const arr: any[] = await dapi(TRADES_Q(1000, exActStart - 3600));
-    arr.reverse();
-    arr.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
-    const pos = new Map<string, { n: number; cost: number }>();
-    let pnl = 0, cnt = 0;
-    for (const x of arr) {
-      const id = rowTok(x);
-      const size = Number(x.size), usd = rowUsd(x);
-      if (!id || !(size > 0) || !Number.isFinite(usd)) continue;
-      const p = pos.get(id) ?? { n: 0, cost: 0 };
-      if (String(x.side).toUpperCase() === "BUY") { p.n += size; p.cost += usd; }
-      else if (p.n > 1e-9) {
-        const avg = p.cost / p.n;
-        const take = Math.min(size, p.n);
-        if (Number(x.timestamp) >= exActStart) { pnl += usd * take / size - avg * take; cnt++; }
-        p.n -= take; p.cost -= avg * take;
-      }
-      pos.set(id, p);
-    }
-    exAct = { pnl, n: cnt };
-  } catch { /* */ } finally { exActBusy = false; }
-}
-setInterval(() => { void syncExAct(); }, 4000);
 const srv = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
