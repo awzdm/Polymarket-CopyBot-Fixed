@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v16</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -928,7 +928,7 @@ function pollLive(){
       if(lastEv<0)lastEv=j.evMax;
       else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
-    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
+    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl){var tx=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);if(j.drift&&tx){var dq=j.drift.eq,dr=j.drift.real;tx+=" · с входа реала: по деп "+(dq>=0?"+":"")+dq.toFixed(2)+" / терминал "+(dr>=0?"+":"")+dr.toFixed(2);bl.title="«по деп» — как изменились деньги на счёте (с учётом купленных акций по цене входа); «терминал» — прибыль, которую посчитал терминал. Разница = комиссии биржи и проскальзывание, её терминал сам не видит. Точнее всего сравнивать, когда нет открытых поз."}bl.textContent=tx}LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}});
     if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
@@ -1869,15 +1869,18 @@ async function initLive(): Promise<void> {
 /** Позиции берём и с самой биржи (data-api): после перезапуска сервера или покупки вне терминала их можно продать кнопкой Д, и «хвосты» не теряются. */
 const FUNDER_ADDR = process.env.FUNDER_ADDRESS ?? process.env.PROFILE_ADDRESS ?? "";
 let posSyncOk = false;
-let balUsd: number | null = null;
+let balUsd: number | null = null, eq0: number | null = null, real0 = 0;
+function costBasis(): number { let c = 0; for (const p of lPos.values()) if (Math.abs(p.n) >= 0.01) c += Math.abs(p.n) * p.avg; return c; }
 async function syncBal(): Promise<void> {
   if (!clobSvc) return;
-  if (MOCK) { balUsd = 40; return; }
   try {
+    if (MOCK) balUsd = 40 + lReal; else {
     const r: any = await (clobSvc as any).client.getBalanceAllowance({ asset_type: "COLLATERAL" });
     const v = Number(r?.balance);
     if (Number.isFinite(v)) balUsd = v / 1e6;
+    }
   } catch { /* */ }
+  if (!armed) eq0 = null; else if (eq0 === null && balUsd !== null) { eq0 = balUsd + costBasis(); real0 = lReal; }
 }
 setInterval(() => { void syncBal(); }, 5000);
 async function syncPositions(): Promise<void> {
@@ -1925,7 +1928,7 @@ function liveState(key: string, slug: string, since: number): any {
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
   const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir }));
-  return { bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { bal: balUsd, drift: eq0 !== null && balUsd !== null ? { eq: balUsd + costBasis() - eq0, real: lReal - real0 } : null, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -1968,7 +1971,6 @@ async function liveOrder(b: any): Promise<any> {
   if (side === "BUY") {
     // «no orders found to match» бывает, когда цена ушла на тик между стаканом и биржей — не сдаёмся: берём свежий ask и пробуем снова
     // (каждая следующая попытка допускает чуть более высокую цену, но не дороже ask+9¢ и в пределах лимита ордера DOM_MAX_USD)
-    if (bestAsk !== null && n * bestAsk / 100 < 1) throw new Error(`минимум для рыночного входа — $1: при цене ${bestAsk}¢ нужно хотя бы ${Math.ceil(100 / bestAsk)} шт`);
     let remainingB = n, got = 0, spent = 0, lastE = "";
     for (let k = 0; k < 7 && remainingB >= 1; k++) {
       const bkx = aggBook(tokenId);
