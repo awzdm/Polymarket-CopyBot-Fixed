@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v23</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v24</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1788,6 +1788,40 @@ const lEvents: LEv[] = [];
 let evSeq = 0;
 function pushEv(kind: string, msg: string): void { lEvents.push({ id: ++evSeq, kind, msg }); while (lEvents.length > 50) lEvents.shift(); }
 
+/** Ответ биржи на рыночный ордер округлён по цене ордера, а не по настоящему исполнению (70.0¢ вместо реальных 71.1¢ и т.п.).
+ *  Через пару секунд берём настоящие сделки из журнала Polymarket и поправляем цену входа / результат на разницу. */
+const claimedTr = new Set<string>();
+async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, t1: number, recSh: number, recUsd: number, tok: string): Promise<void> {
+  if (MOCK || !FUNDER_ADDR || !(recSh > 0)) return;
+  for (let k = 0; k < 4; k++) {
+    await new Promise((r) => setTimeout(r, k === 0 ? 2500 : 3500));
+    try {
+      const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&type=TRADE&limit=100&sortBy=TIMESTAMP&sortDirection=DESC`, { signal: AbortSignal.timeout(6000) });
+      if (!r.ok) continue;
+      const arr: any[] = await r.json();
+      const rows = arr.filter((x) => String(x.asset ?? "") === tokenId && String(x.side ?? "").toUpperCase() === side
+        && Number(x.timestamp) * 1000 >= t0 - 2000 && Number(x.timestamp) * 1000 <= t1 + 5000
+        && !claimedTr.has(String(x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price)));
+      let sh = 0, usd = 0;
+      for (const x of rows) { sh += Number(x.size); usd += Number(x.usdcSize); }
+      if (!(sh >= recSh * 0.97) || !Number.isFinite(usd) || !(usd > 0)) continue; // сделки ещё не видны целиком
+      for (const x of rows) claimedTr.add(String(x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price));
+      const corr = usd - recUsd * (sh / recSh);
+      if (Math.abs(corr) < 0.004) return;
+      const p = lPos.get(tokenId);
+      if (side === "BUY") {
+        // купили дороже/дешевле, чем записали: сдвигаем цену входа (позиция открыта) либо уже зафиксированный результат
+        if (p && p.n > 0.01) p.avg += corr / p.n; else { lReal -= corr; lRl.set(tokenId, (lRl.get(tokenId) ?? 0) - corr); }
+      } else {
+        // продали лучше/хуже, чем записали
+        lReal += corr; lRl.set(tokenId, (lRl.get(tokenId) ?? 0) + corr);
+        if (p && p.n > 0.01) p.rlp = (p.rlp ?? 0) + corr;
+      }
+      pushEv("info", `Уточнено по бирже: ${side === "BUY" ? "куплено" : "продано"} ${tok} ${sh.toFixed(2)} шт на $${usd.toFixed(2)} (≈${(usd / sh * 100).toFixed(1)}¢), поправка ${corr >= 0 ? "+" : ""}${corr.toFixed(3)}$`);
+      return;
+    } catch { /* */ }
+  }
+}
 const lastFillAt = new Map<string, number>();
 function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): void {
   lastFillAt.set(tokenId, Date.now());
@@ -2003,6 +2037,7 @@ async function liveOrder(b: any): Promise<any> {
     if (got > 0) {
       lastOrdMs = lastMktMs = Date.now() - tOrd0;
       const part = remainingB >= 1 ? ` · докупить не удалось ${remainingB.toFixed(0)} шт (${lastE})` : "";
+      void reconcileFill(tokenId, "BUY", tOrd0, Date.now(), got, spent, tok);
       return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} ${got.toFixed(2)} @ ${(spent / got * 100).toFixed(1)}¢ (${lastOrdMs} мс)${part} · биржа вернула: ${rawB.trim()}`, fill: { px: spent / got * 100, n: got } };
     }
     throw new Error("не купилось: " + (lastE || "нет ответа"));
@@ -2066,6 +2101,7 @@ async function liveOrder(b: any): Promise<any> {
     lastOrdMs = lastMktMs = Date.now() - tOrd0;
     const avgp = usd / sold;
     const left = remaining >= 0.01 ? ` · ОСТАЛОСЬ ${remaining.toFixed(2)} (${lastErr || "не хватило ликвидности"}) — нажми Д ещё раз` : "";
+    void reconcileFill(tokenId, "SELL", tOrd0, Date.now(), sold, usd, tok);
     return { ok: true, ms: lastOrdMs, msg: `Продано ${tok} ${sold.toFixed(2)} @ ${(avgp * 100).toFixed(1)}¢ (${lastOrdMs} мс)${left} · биржа вернула: ${rawS.trim()}`, fill: { px: avgp * 100, n: sold } };
   }
   throw new Error("продажа не прошла: " + lastErr + (minErr && !b.topup ? " · остаток меньше минимума биржи: нажми Shift+Д — докупит до минимума и продаст" : ""));
