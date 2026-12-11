@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v17</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v18</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -928,7 +928,7 @@ function pollLive(){
       if(lastEv<0)lastEv=j.evMax;
       else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
-    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl){var tx=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);if(j.drift&&tx){var dq=j.drift.eq,dr=j.drift.real;tx+=" · с входа реала: по деп "+(dq>=0?"+":"")+dq.toFixed(2)+" / терминал "+(dr>=0?"+":"")+dr.toFixed(2);if(j.drift.turn>1){var gp=(dr-dq),pc=gp/j.drift.turn*100;tx+=" · оборот $"+j.drift.turn.toFixed(0)+" · разница $"+gp.toFixed(2)+" ("+pc.toFixed(2)+"% оборота)"}bl.title="«по деп» — как изменились деньги на счёте (с учётом купленных акций по цене входа); «терминал» — прибыль, которую посчитал терминал. Разница = комиссии биржи и проскальзывание, её терминал сам не видит. Точнее всего сравнивать, когда нет открытых поз."}bl.textContent=tx}LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
+    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl){var tx=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);if(j.drift&&tx){var dq=j.drift.eq,dr=j.drift.real;tx+=" · с входа реала: по деп "+(dq>=0?"+":"")+dq.toFixed(2)+" / терминал "+(dr>=0?"+":"")+dr.toFixed(2);if(j.drift.turn>1){var gp=(dr-dq),pc=gp/j.drift.turn*100;tx+=" · оборот $"+j.drift.turn.toFixed(0)+" · разница $"+gp.toFixed(2)+" ("+pc.toFixed(2)+"% оборота)"}bl.title="«по деп» — как изменились деньги на счёте (с учётом купленных акций по цене входа); «терминал» — прибыль, которую посчитал терминал. Разница = комиссии биржи и проскальзывание, её терминал сам не видит. Точнее всего сравнивать, когда нет открытых поз."}bl.textContent=tx}LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;LIVE.eq=(j.drift&&typeof j.drift.eq==="number")?j.drift.eq:null;
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}});
     if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
@@ -1441,9 +1441,9 @@ function finUI(){
   var S=PS(),un=0,i,r,cl=0,w=0,sum=0,best=0,worst=0;
   if(S){["Up","Down"].forEach(function(t){var ps=S.pos[t],v=V[t];if(ps.n!==0&&v.have){var mk=ps.n>0?v.bb:v.ba;un+=ps.n*(mk-ps.avg)/100}})}
   for(i=0;i<PAPER.log.length;i++){r=PAPER.log[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
-  var tot=(REAL?LIVE.real:PAPER.real)+un;
+  var tot=(REAL?(LIVE.eq!=null?LIVE.eq:LIVE.real):PAPER.real)+un;
   el("fTot").className="finbig "+(tot>=0?"pos":"neg");el("fTot").textContent=money(tot);
-  var rl0=REAL?LIVE.real:PAPER.real;el("fReal").innerHTML=(REAL?'РЕАЛ ':'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
+  var rl0=REAL?(LIVE.eq!=null?LIVE.eq:LIVE.real):PAPER.real;el("fReal").innerHTML=(REAL?(LIVE.eq!=null?'РЕАЛ · по счёту ':'РЕАЛ '):'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
   el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
   el("fStat").textContent="закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
   el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
