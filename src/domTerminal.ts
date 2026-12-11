@@ -774,7 +774,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v24</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v25</b><button class="btn" id="theme">☾/☀</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1793,12 +1793,14 @@ function pushEv(kind: string, msg: string): void { lEvents.push({ id: ++evSeq, k
 const claimedTr = new Set<string>();
 async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, t1: number, recSh: number, recUsd: number, tok: string): Promise<void> {
   if (MOCK || !FUNDER_ADDR || !(recSh > 0)) return;
-  for (let k = 0; k < 4; k++) {
-    await new Promise((r) => setTimeout(r, k === 0 ? 2500 : 3500));
+  let dbg = "запрос не отправлялся";
+  for (let k = 0; k < 9; k++) {
+    await new Promise((r) => setTimeout(r, k === 0 ? 2500 : 5000));
     try {
       const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&type=TRADE&limit=100&sortBy=TIMESTAMP&sortDirection=DESC`, { signal: AbortSignal.timeout(6000) });
-      if (!r.ok) continue;
+      if (!r.ok) { dbg = "журнал биржи ответил HTTP " + r.status; continue; }
       const arr: any[] = await r.json();
+      dbg = `строк в журнале: ${Array.isArray(arr) ? arr.length : "не список"}, по этому токену: ${Array.isArray(arr) ? arr.filter((x) => String(x.asset ?? "") === tokenId).length : 0}, поля: ${Array.isArray(arr) && arr[0] ? Object.keys(arr[0]).join(",") : "—"}`;
       const rows = arr.filter((x) => String(x.asset ?? "") === tokenId && String(x.side ?? "").toUpperCase() === side
         && Number(x.timestamp) * 1000 >= t0 - 2000 && Number(x.timestamp) * 1000 <= t1 + 5000
         && !claimedTr.has(String(x.transactionHash ?? "") + "|" + String(x.size) + "|" + String(x.price)));
@@ -1819,8 +1821,9 @@ async function reconcileFill(tokenId: string, side: "BUY" | "SELL", t0: number, 
       }
       pushEv("info", `Уточнено по бирже: ${side === "BUY" ? "куплено" : "продано"} ${tok} ${sh.toFixed(2)} шт на $${usd.toFixed(2)} (≈${(usd / sh * 100).toFixed(1)}¢), поправка ${corr >= 0 ? "+" : ""}${corr.toFixed(3)}$`);
       return;
-    } catch { /* */ }
+    } catch (e) { dbg = "ошибка запроса: " + (e as Error).message; }
   }
+  pushEv("info", `Не удалось уточнить ${side === "BUY" ? "покупку" : "продажу"} по журналу биржи (${dbg})`);
 }
 const lastFillAt = new Map<string, number>();
 function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): void {
