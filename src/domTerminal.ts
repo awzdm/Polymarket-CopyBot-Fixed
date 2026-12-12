@@ -786,7 +786,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="sp"></span><span class="mut" id="stat"></span>
   <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button>
 </div>
-<div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button></div>
+<div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button></div>
 <div class="head" id="head">Загрузка…</div></div>
 <div id="realBar">🔴 РЕАЛ ВКЛЮЧЁН — ордера уходят на биржу настоящими деньгами</div>
 <div class="main" id="main">
@@ -803,6 +803,9 @@ canvas{user-select:none;-webkit-user-select:none}
   <div class="box" id="cb2"><h3><span id="bnT">Binance</span><span><span id="bnS" class="mut"></span> <button class="btn sm" id="rsBn" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cBn"></canvas></div>
 </div>
 </div>
+<div id="stats" style="display:none;position:fixed;inset:6% 8%;z-index:10;flex-direction:column;gap:8px;padding:12px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;box-shadow:0 10px 40px rgba(0,0,0,.6)">
+<div class="frow"><button class="btn" id="stR">реал</button><button class="btn" id="stP">бумага</button><span class="sp"></span><button class="btn" id="stX">✕</button></div>
+<div id="stInfo" class="frow" style="gap:6px 18px"></div><canvas id="stC" style="flex:1;min-height:0;height:0"></canvas></div>
 <div class="toast" id="toast"></div>
 <div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>V + ЛКМ</b> по цене — отложенная покупка: когда ask дойдёт до этой цены (упадёт или вырастет), мгновенно купит по рынку выбранный объём; повторный V+ЛКМ на той же цене или Пробел — снять.  <b>ТВХ:</b> если часть позиции закрыта в плюс, зелёная зона и линия входа сдвигаются вниз на зафиксированную прибыль (точка безубытка по остатку).  Цифры <b>1–5</b> — готовые объёмы (двойной клик по кнопке объёма — поменять число). <b>Shift+Д</b> — выйти из «пыли»: если остаток меньше минимума биржи, докупит до минимума и продаст всё. <b>C + ЛКМ</b> по цене в стакане — тейк-профит (выше входа) или стоп-лосс (ниже входа), повторный C+ЛКМ на той же цене снимает. Кнопки «◀ окно / окно ▶» листают окна (в т.ч. закрытое до резолва и будущие), «авто» — вернуться к идущему. Перегородка между стаканами меняет их ширину. 🔊 — звук входа/выхода. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Перегородка между стаканами и графиками — ширина, полоска между двумя графиками — высота (двойной клик — сброс). Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
@@ -999,7 +1002,7 @@ function applyFill(S,tok,side,p,n,kind){
   if(Math.abs(ps.n)<0.01){ps.n=0;ps.avg=0;ps.rlp=0}
   S.rl[tok]+=real;PAPER.real+=real;
   PAPER.log.unshift({t:Date.now(),tok:tok,side:side,px:p,sz:n,real:real,kind:kind});
-  if(PAPER.log.length>300)PAPER.log.length=300;
+  if(PAPER.log.length>5000)PAPER.log.length=5000;
   jDirty=true;psave();
   if(!quiet&&kind!=="расчёт")beep(side==="BUY"?"in":"out");
 }
@@ -1480,6 +1483,39 @@ el("finReset").onclick=function(){
   else resetArm=Date.now()+3000;
 };
 
+// ───── статистика и кумулька ─────
+var RH1=[],stReal=true;try{RH1=JSON.parse(localStorage.getItem("realHist1")||"[]")}catch(e){}
+function loadHist(){
+  fetch("/api/hist?t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(a){
+    var seen={};RH1.forEach(function(x){seen[x.t+":"+x.real]=1});
+    a.forEach(function(x){if(!seen[x.t+":"+x.real])RH1.push(x)});
+    RH1.sort(function(x,y){return x.t-y.t});if(RH1.length>5000)RH1=RH1.slice(-5000);
+    try{localStorage.setItem("realHist1",JSON.stringify(RH1))}catch(e){}
+    drawStats();
+  }).catch(function(){});
+}
+function drawStats(){
+  if(el("stats").style.display==="none")return;
+  el("stR").className="btn"+(stReal?" on":"");el("stP").className="btn"+(stReal?"":" on");
+  var a=stReal?RH1:PAPER.log.filter(function(x){return x.real}).slice().reverse();
+  var sum=0,peak=0,dd=0,w=0,gw=0,gl=0,line=[0];
+  a.forEach(function(x){sum+=x.real;line.push(sum);peak=Math.max(peak,sum);dd=Math.max(dd,peak-sum);if(x.real>0){w++;gw+=x.real}else gl-=x.real});
+  var n=a.length,l=n-w;
+  el("stInfo").innerHTML='<b class="finbig '+(sum>=0?'pos':'neg')+'">'+money(sum)+'</b><span>закрытий '+n+'</span><span>винрейт '+(n?Math.round(w/n*100):0)+'%</span><span>ср. плюс '+money(w?gw/w:0)+'</span><span>ср. минус '+money(l?-gl/l:0)+'</span><span>профит-фактор '+(gl?(gw/gl).toFixed(2):'—')+'</span><span>макс. просадка $'+dd.toFixed(2)+'</span><span class="mut">без комиссий</span>';
+  var c=el("stC"),W=c.clientWidth,H=c.clientHeight,d=window.devicePixelRatio||1,g=c.getContext("2d");
+  c.width=W*d;c.height=H*d;g.setTransform(d,0,0,d,0,0);g.font="11px "+FAM;g.textBaseline="middle";
+  var C=palette(),lo=Math.min.apply(null,line),hi=Math.max.apply(null,line);if(hi-lo<1){hi+=0.5;lo-=0.5}
+  var X=function(i){return 8+i/Math.max(1,line.length-1)*(W-80)},Y=function(v){return 10+(hi-v)/(hi-lo)*(H-20)};
+  [hi,0,lo].forEach(function(v){g.fillStyle=C.grid2;g.fillRect(0,Y(v),W-66,1);g.fillStyle=C.mut;g.fillText(money(v),W-62,Y(v))});
+  g.beginPath();line.forEach(function(v,i){if(i)g.lineTo(X(i),Y(v));else g.moveTo(X(i),Y(v))});
+  g.strokeStyle=sum>=0?"#24c87d":"#f05064";g.lineWidth=2;g.stroke();
+}
+el("bStats").onclick=function(){el("stats").style.display="flex";drawStats();loadHist()};
+el("stX").onclick=function(){el("stats").style.display="none"};
+el("stR").onclick=function(){stReal=true;drawStats()};
+el("stP").onclick=function(){stReal=false;drawStats()};
+setInterval(loadHist,5000);
+
 // ───── графики 5м: Chainlink (как считает Polymarket) и Binance ─────
 var CTF=300000,MOCKC=/*MOCK*/false,BASEP={BTC:50000,ETH:3000,SOL:150,XRP:2.4,DOGE:0.2},CSLOT=11;
 function mkCh(id){return{cv:el(id),c:[],tw:[],px:null,tickAt:0,wsAt:0,ok:false,y0:0,y1:0,have:false,hx:null,hy:null,st:null,slot:CSLOT,xo:0,man:false,my0:0,my1:0}}
@@ -1763,6 +1799,8 @@ const lOrders: LOrd[] = [];
 const lPos = new Map<string, { n: number; avg: number; rlp?: number }>(); // avg — в долях (0..1); rlp — зафиксировано $ по текущей позиции (частичные закрытия)
 const lRl = new Map<string, number>();
 let lReal = 0;
+const lHist: Array<{ t: number; real: number }> = [];
+const settled = new Set<string>();
 let liveQ: Promise<unknown> = Promise.resolve();
 const tokQ = new Map<string, Promise<unknown>>();
 /** Ордера по одному токену идут строго по очереди, а по разным (Up и Down) — одновременно: выход из двух поз не ждёт друг друга. */
@@ -1830,6 +1868,7 @@ function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): v
   lPos.set(tokenId, p);
   if (p.n === 0) lTrig.delete(tokenId);
   lReal += real;
+  if (real !== 0) { lHist.push({ t: Date.now(), real }); if (lHist.length > 5000) lHist.shift(); }
   lRl.set(tokenId, (lRl.get(tokenId) ?? 0) + real);
 }
 /** У биржи поля making/taking перепутаны: определяем, где акции, а где доллары, по правдоподобной цене (0..1], ближайшей к ожидаемой. */
@@ -1952,6 +1991,12 @@ async function syncPositions(): Promise<void> {
       const size = Number(x.size), avg = Number(x.avgPrice);
       if (!(size > 0)) continue;
       seen.add(id);
+      if (settled.has(id)) continue;
+      const cur = Number(x.curPrice), held = lPos.get(id);
+      if (x.redeemable && (cur === 0 || cur === 1)) { // окно рассчитано: фиксируем выигрыш или проигрыш
+        if (held && held.n > 0) applyL(id, "SELL", cur, held.n);
+        settled.add(id); continue;
+      }
       if (Date.now() - (lastFillAt.get(id) ?? 0) < 15_000) continue; // свежую сделку не перетираем — API отстаёт на несколько секунд
       const loc = lPos.get(id);
       if (!loc || loc.n <= 0 || Math.abs(loc.n - size) > 0.005) lPos.set(id, { n: size, avg: loc && loc.n > 0 ? loc.avg : (avg > 0 && avg < 1 ? avg : 0.5), rlp: loc && loc.n > 0 ? loc.rlp : 0 });
@@ -2005,7 +2050,6 @@ async function liveOrder(b: any): Promise<any> {
   const sellAll = b.side === "SELL" && b.kind !== "lim"; // рыночная продажа: берём точное число акций (с дробной частью), иначе остаётся «хвост»
   if (!sellAll && (!(n >= 1) || n > 5000)) throw new Error("плохой объём");
   if (!(b.side === "SELL") && mk.m.closeTimeMs <= Date.now()) throw new Error("окно уже закрыто — переключись «окно ▶» или «авто»");
-  if (!(b.side === "SELL") && mk.m.closeTimeMs - Date.now() < 8000) throw new Error("рынок почти закрыт (меньше 8 с до конца)");
   const bk = aggBook(tokenId);
   const bestBid = bk && bk.b.length ? bk.b[0][0] : null;
   const bestAsk = bk && bk.a.length ? bk.a[0][0] : null;
@@ -2154,7 +2198,7 @@ async function livePend(b: any): Promise<any> {
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
   const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
   if (!mk) throw new Error("рынок не найден");
-  if (mk.m.closeTimeMs - Date.now() < 8000) throw new Error("окно закрыто или почти закрыто");
+  if (mk.m.closeTimeMs <= Date.now()) throw new Error("окно уже закрыто");
   const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
   const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
   const q = Math.round(Number(b.q)), n = Math.floor(Number(b.n));
@@ -2173,7 +2217,7 @@ setInterval(() => {
   for (const o of [...lPend]) {
     const mk = mktAll.get(o.slug);
     const drop = (): void => { const i = lPend.indexOf(o); if (i >= 0) lPend.splice(i, 1); };
-    if (!mk || mk.m.closeTimeMs - Date.now() < 8000) { drop(); continue; }
+    if (!mk || mk.m.closeTimeMs <= Date.now()) { drop(); continue; }
     const bk = aggBook(o.tokenId);
     const ask = bk && bk.a.length ? bk.a[0][0] : null;
     if (ask === null) continue;
@@ -2218,7 +2262,7 @@ setInterval(() => {
     runTok(tokenId, job).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
       pushEv("err", `${hit === "tp" ? "Тейк" : "Стоп"} не сработал: ${e.message}`);
       const mk = mktAll.get(t.slug);
-      if (mk && mk.m.closeTimeMs - Date.now() > 8000) lTrig.set(tokenId, t); // пробуем снова
+      if (mk && mk.m.closeTimeMs > Date.now()) lTrig.set(tokenId, t); // пробуем снова
     });
   }
 }, 150);
@@ -2289,6 +2333,7 @@ const srv = http.createServer(async (req, res) => {
       res.on("error", stop);
       return;
     }
+    if (url.pathname === "/api/hist") { jsonOut(res, lHist); return; }
     if (url.pathname === "/api/livestream") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
       const key = url.searchParams.get("key") ?? "BTC|5", slug = url.searchParams.get("slug") ?? "";
