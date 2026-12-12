@@ -20,6 +20,7 @@
  *   • Колесо мыши — листать цены, пробел или двойной клик — вернуть центр.
  */
 import http from "node:http";
+import diag from "node:diagnostics_channel";
 import WebSocket from "ws";
 import { discoverCryptoUpDownMarkets, type CryptoUpDownMarket, type TimeframeSpec } from "./cryptoMarketDiscovery.js";
 
@@ -786,7 +787,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="sp"></span><span class="mut" id="stat"></span>
   <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button>
 </div>
-<div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button></div>
+<div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button><button class="btn sm" id="bLog">📋 копировать логи</button></div>
 <div class="head" id="head">Загрузка…</div></div>
 <div id="realBar">🔴 РЕАЛ ВКЛЮЧЁН — ордера уходят на биржу настоящими деньгами</div>
 <div class="main" id="main">
@@ -978,15 +979,23 @@ function realOrder(tok,side,kind,n,q,topup,exit){
   if(kind==="lim"){o={id:"s"+t0,tok:tok,side:side,q:q,sz:n,rem:n,ahead:0};SENT.push(o);LIVE.orders.push(o)}else toast("отправляю…");
   rpost("/api/order",{exit:!!exit,topup:!!topup,key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:side,kind:kind,n:n,q:q},function(r){
     if(o){SENT.splice(SENT.indexOf(o),1);LIVE.orders=LIVE.orders.filter(function(x){return x!==o})}
-    if(r.ok)r.msg+=" · всего "+Math.round(performance.now()-t0)+" мс";
+    var all=" · всего "+Math.round(performance.now()-t0)+" мс";if(r.ok)r.msg+=all;else r.err+=all;
     if(r.ok){if(r.fill)FL[tok][Math.round(r.fill.px)]={t:Date.now(),side:side,sz:r.fill.n};toast(r.msg);if(kind==="mkt")beep(side==="BUY"?"in":"out")}else{toast("⛔ "+r.err);beep("err")}
     pollLive();
   });
 }
 setInterval(pollLive,5000);pollLive(); // пинг и страховка
 function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
-var toastT=null;
-function toast(msg){var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},2400)}
+var toastT=null,OLOG=[];try{OLOG=JSON.parse(localStorage.getItem("olog1")||"[]")}catch(e){}
+el("bLog").onclick=function(){
+  var txt=OLOG.join("\n");
+  if(!txt){toast("Логов пока нет: сделай реальную заявку");return}
+  var fallback=function(){var a=document.createElement("textarea");a.value=txt;a.style.cssText="position:fixed;inset:10%;z-index:20;width:80%;height:80%";document.body.appendChild(a);a.select();a.onblur=function(){a.remove()}};
+  if(navigator.clipboard)navigator.clipboard.writeText(txt).then(function(){toast("Скопировано строк: "+OLOG.length)}).catch(fallback);else fallback();
+};
+function toast(msg){
+  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>100)OLOG.shift();try{localStorage.setItem("olog1",JSON.stringify(OLOG))}catch(e){}}
+  var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},String(msg).indexOf("⏱")>=0?12000:2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
 function applyFill(S,tok,side,p,n,kind){
@@ -1993,6 +2002,7 @@ async function initLive(): Promise<void> {
       apiCreds: k && sc && ps ? { key: k, secret: sc, passphrase: ps } : undefined,
     }, (createLogger as any)(false));
     liveErr = "";
+    (clobSvc as any).client.resolveTransactionsHashes = async (r: unknown) => r;
     connectUser();
     // Ключи биржи (те же, что для торговли) нужны ещё и для настоящего Chainlink-потока Polymarket — берём их, если отдельно не заданы
     if (!(PM_KEY && PM_SECRET && PM_PASS)) {
@@ -2086,7 +2096,28 @@ function freeShares(tokenId: string): number {
   const locked = lOrders.filter((o) => o.tokenId === tokenId && o.side === "SELL").reduce((a, o) => a + (o.sz - o.matched), 0);
   return Math.max(0, held - locked);
 }
+// секундомер: каждый запрос к бирже во время ордера — чтобы видеть, где именно время
+const reqStart = new WeakMap<object, number>();
+let reqLog: Array<{ at: number; ms: number; what: string }> = [];
+diag.subscribe("http.client.request.start", (m: any) => { reqStart.set(m.request, Date.now()); });
+diag.subscribe("http.client.response.finish", (m: any) => {
+  const t = reqStart.get(m.request);
+  if (t === undefined || !String(m.request.getHeader?.("host") ?? "").startsWith("clob.")) return;
+  reqLog.push({ at: t, ms: Date.now() - t, what: `${m.request.method} ${String(m.request.path).split("?")[0].slice(0, 24)} ${m.response.statusCode}` });
+  if (reqLog.length > 200) reqLog = reqLog.slice(-100);
+});
 async function liveOrder(b: any): Promise<any> {
+  const t0 = Date.now();
+  const trace = (): string => {
+    const l = reqLog.filter((x) => x.at >= t0).map((x) => `${x.what} ${x.ms}мс`);
+    const out = ` ⏱ всего на сервере ${Date.now() - t0}мс, запросов ${l.length}: ${l.slice(0, 25).join(" | ")}`;
+    console.log("[dom]" + out);
+    return out;
+  };
+  try { const r = await liveOrderRaw(b); r.msg += trace(); return r; }
+  catch (e) { throw new Error((e as Error).message + trace()); }
+}
+async function liveOrderRaw(b: any): Promise<any> {
   if (!clobSvc) throw new Error("реал не включён: " + liveErr);
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
   const key = String(b.key ?? "");
