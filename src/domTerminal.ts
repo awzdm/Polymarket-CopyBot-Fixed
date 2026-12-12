@@ -42,11 +42,11 @@ const COINS: Array<{ short: string; name: string; sym: string }> = [
 ];
 const STREAM_MS = 100;
 const flushers = new Set<() => void>();
-let kicked = false;
+let kicked = false, lastFlush = 0;
 function kick(): void {
   if (kicked) return;
   kicked = true;
-  setTimeout(() => { kicked = false; for (const f of flushers) f(); }, 5);
+  setTimeout(() => { kicked = false; lastFlush = Date.now(); for (const f of flushers) f(); }, Math.max(2, 40 - (Date.now() - lastFlush)));
 } // как часто шлём данные в браузер
 const TRADE_CAP = 5000; // сколько сделок помним по токену
 
@@ -626,7 +626,7 @@ setInterval(() => {
       if (any) c.res.write("data: " + JSON.stringify(msg) + "\n\n");
     } catch { pxClients.delete(c); }
   }
-}, 15);
+}, 50);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
@@ -907,7 +907,7 @@ function ensureS(){
   if(!S.pend)S.pend=[];if(!S.tpsl)S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};if(!S.mid)S.mid={Up:50,Down:50};if(!S.rl)S.rl={Up:0,Down:0};if(!S.orders)S.orders=[];
   return S;
 }
-var SENT=[];
+var SENT=[],EQ0=null,SK=null,LAG=0,lastRe=0;try{var q0=localStorage.getItem("eq0");if(q0!==null)EQ0=Number(q0)}catch(e){}
 var SND=true,AC=null,quiet=false,cHeld=false,PIN="",NAV=null,PING_C=null,lastEv=-1;
 try{SND=localStorage.getItem("snd")!=="0"}catch(e){}
 function beep(kind){
@@ -936,11 +936,12 @@ function applyLive(j){
     LIVE.ordMs=j.ordMs;LIVE.mktMs=j.mktMs;LIVE.limMs=j.limMs;
     if(j.tpsl)LIVE.tpsl=j.tpsl;
     LIVE.pend=j.pend||[];
+    LIVE.eq=j.eq;if(EQ0===null&&typeof j.eq==="number"){EQ0=j.eq;try{localStorage.setItem("eq0",EQ0)}catch(e){}}
     if(typeof j.evMax==="number"){
       if(lastEv<0)lastEv=j.evMax;
       else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
-    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
+    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=realSince();
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}}).concat(SENT);
     if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
@@ -1241,6 +1242,8 @@ function addTrades(list,hist){
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
   skew=m.now-Date.now();
+  if(SK===null||skew>SK)SK=skew;LAG=SK-skew;
+  if(LAG>1500&&Date.now()-lastRe>5000){lastRe=Date.now();connect();connectCl();liveId="";toast("Данные отстали на "+(LAG/1000).toFixed(1)+" с, переподключаюсь");return}
   var S=PSP();
   if(S&&m.slug){
     if(S.slug&&S.slug!==m.slug)paperSettle(S);
@@ -1470,27 +1473,27 @@ var resetArm=0;
 function finUI(){
   var S=PS(),un=0,i,r,cl=0,w=0,sum=0,best=0,worst=0;
   if(S){["Up","Down"].forEach(function(t){var ps=S.pos[t],v=V[t];if(ps.n!==0&&v.have){var mk=ps.n>0?v.bb:v.ba;un+=ps.n*(mk-ps.avg)/100}})}
-  for(i=0;i<PAPER.log.length;i++){r=PAPER.log[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
+  var LG=REAL?RH1.filter(function(x){return x.t>=RSTART}):PAPER.log;for(i=0;i<LG.length;i++){r=LG[i].real;if(r!==0){cl++;sum+=r;if(r>0)w++;if(r>best)best=r;if(r<worst)worst=r}}
   var tot=(REAL?LIVE.real:PAPER.real)+un;
   el("fTot").className="finbig "+(tot>=0?"pos":"neg");el("fTot").textContent=money(tot);
   var rl0=REAL?LIVE.real:PAPER.real;el("fReal").innerHTML=(REAL?'РЕАЛ ':'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
   el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
-  el("fStat").textContent="закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
+  el("fStat").textContent=(REAL&&EQ0!==null&&typeof LIVE.eq==="number"?"ПО ДЕПУ "+money(LIVE.eq-EQ0)+" · ":"")+"закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
   el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
 }
 el("finReset").onclick=function(){
-  if(Date.now()<resetArm){PAPER.real=0;PAPER.log=[];resetArm=0;jDirty=true;psave();toast("Финрез обнулён")}
+  if(Date.now()<resetArm){PAPER.real=0;PAPER.log=[];resetArm=0;RSTART=Date.now();try{localStorage.setItem("rstart1",RSTART)}catch(e){}LIVE.real=0;if(typeof LIVE.eq==="number"){EQ0=LIVE.eq;try{localStorage.setItem("eq0",EQ0)}catch(e){}}jDirty=true;psave();toast("Финрез обнулён")}
   else resetArm=Date.now()+3000;
 };
 
 // ───── статистика и кумулька ─────
-var RH1=[],stReal=true;try{RH1=JSON.parse(localStorage.getItem("realHist1")||"[]")}catch(e){}
+var RH1=[],stReal=true,RSTART=0;
+try{RSTART=Number(localStorage.getItem("rstart1"))||0}catch(e){}
+if(!RSTART){RSTART=Date.now();try{localStorage.setItem("rstart1",RSTART)}catch(e){}}
+function realSince(){var q=0;(RH1||[]).forEach(function(x){if(x.t>=RSTART)q+=x.real});return q}
 function loadHist(){
   fetch("/api/hist?t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(a){
-    var seen={};RH1.forEach(function(x){seen[x.t+":"+x.real]=1});
-    a.forEach(function(x){if(!seen[x.t+":"+x.real])RH1.push(x)});
-    RH1.sort(function(x,y){return x.t-y.t});if(RH1.length>5000)RH1=RH1.slice(-5000);
-    try{localStorage.setItem("realHist1",JSON.stringify(RH1))}catch(e){}
+    RH1=a;LIVE.real=realSince();
     drawStats();
   }).catch(function(){});
 }
@@ -1501,7 +1504,7 @@ function drawStats(){
   var sum=0,peak=0,dd=0,w=0,gw=0,gl=0,line=[0];
   a.forEach(function(x){sum+=x.real;line.push(sum);peak=Math.max(peak,sum);dd=Math.max(dd,peak-sum);if(x.real>0){w++;gw+=x.real}else gl-=x.real});
   var n=a.length,l=n-w;
-  el("stInfo").innerHTML='<b class="finbig '+(sum>=0?'pos':'neg')+'">'+money(sum)+'</b><span>закрытий '+n+'</span><span>винрейт '+(n?Math.round(w/n*100):0)+'%</span><span>ср. плюс '+money(w?gw/w:0)+'</span><span>ср. минус '+money(l?-gl/l:0)+'</span><span>профит-фактор '+(gl?(gw/gl).toFixed(2):'—')+'</span><span>макс. просадка $'+dd.toFixed(2)+'</span><span class="mut">без комиссий</span>';
+  el("stInfo").innerHTML='<b class="finbig '+(sum>=0?'pos':'neg')+'">'+money(sum)+'</b><span>закрытий '+n+'</span><span>винрейт '+(n?Math.round(w/n*100):0)+'%</span><span>ср. плюс '+money(w?gw/w:0)+'</span><span>ср. минус '+money(l?-gl/l:0)+'</span><span>профит-фактор '+(gl?(gw/gl).toFixed(2):'—')+'</span><span>макс. просадка $'+dd.toFixed(2)+'</span><span class="mut">реал: по сделкам с Polymarket</span>';
   var c=el("stC"),W=c.clientWidth,H=c.clientHeight,d=window.devicePixelRatio||1,g=c.getContext("2d");
   c.width=W*d;c.height=H*d;g.setTransform(d,0,0,d,0,0);g.font="11px "+FAM;g.textBaseline="middle";
   var C=palette(),lo=Math.min.apply(null,line),hi=Math.max.apply(null,line);if(hi-lo<1){hi+=0.5;lo-=0.5}
@@ -1514,7 +1517,7 @@ el("bStats").onclick=function(){el("stats").style.display="flex";drawStats();loa
 el("stX").onclick=function(){el("stats").style.display="none"};
 el("stR").onclick=function(){stReal=true;drawStats()};
 el("stP").onclick=function(){stReal=false;drawStats()};
-setInterval(loadHist,5000);
+setInterval(loadHist,2000);
 
 // ───── графики 5м: Chainlink (как считает Polymarket) и Binance ─────
 var CTF=300000,MOCKC=/*MOCK*/false,BASEP={BTC:50000,ETH:3000,SOL:150,XRP:2.4,DOGE:0.2},CSLOT=11;
@@ -1756,7 +1759,7 @@ function ui(){
   }
   var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"+pg});
-  if(FEED)el("stat").textContent="Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
+  if(FEED)el("stat").textContent="задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
 }
 
@@ -1800,7 +1803,54 @@ const lPos = new Map<string, { n: number; avg: number; rlp?: number }>(); // avg
 const lRl = new Map<string, number>();
 let lReal = 0;
 const lHist: Array<{ t: number; real: number }> = [];
+const resolved = new Map<string, number>(); // токен → итог 0 или 1
+/** Считаем финрез и цену входа из реальных сделок Polymarket: сколько долларов ушло и пришло. */
+function replay(rows: any[], done: Map<string, number>) {
+  const rank = (x: any): number => (x.type === "REDEEM" ? 2 : x.side === "SELL" ? 1 : 0);
+  const list = rows.filter((x) => /updown|up-or-down/.test(String(x.eventSlug ?? x.slug ?? ""))).sort((a, b) => a.timestamp - b.timestamp || rank(a) - rank(b));
+  const held = new Map<string, { n: number; cost: number; rlp: number; cond: string; t: number }>();
+  const hist: Array<{ t: number; real: number }> = [], rl = new Map<string, number>();
+  const add = (id: string, t: number, real: number): void => { hist.push({ t, real }); rl.set(id, (rl.get(id) ?? 0) + real); };
+  for (const x of list) {
+    const id = String(x.asset ?? ""), size = Number(x.size), usd = Number(x.usdcSize), t = Number(x.timestamp) * 1000;
+    if (x.type === "TRADE" && x.side === "BUY") {
+      const h = held.get(id) ?? { n: 0, cost: 0, rlp: 0, cond: String(x.conditionId), t };
+      h.n += size; h.cost += usd; h.t = t; held.set(id, h);
+    } else if (x.type === "REDEEM" && !id) {
+      let cost = 0, last = "";
+      for (const [k, h] of held) if (h.cond === String(x.conditionId)) { cost += h.cost; last = k; held.delete(k); }
+      if (last) add(last, t, usd - cost);
+    } else {
+      const h = held.get(id);
+      if (!h || !(size > 0)) continue;
+      const take = Math.min(size, h.n), part = h.cost * take / h.n, real = usd * take / size - part;
+      h.n -= take; h.cost -= part; h.rlp += real; add(id, t, real);
+      if (h.n < 0.01) held.delete(id);
+    }
+  }
+  for (const [id, h] of held) { const r = done.get(id); if (r !== undefined) { add(id, h.t, r * h.n - h.cost); held.delete(id); } } // сгоревшие/невыкупленные
+  hist.sort((a, b) => a.t - b.t);
+  return { hist, held, rl };
+}
+let actBusy = false;
+async function syncActivity(): Promise<void> {
+  if (!clobSvc || MOCK || !FUNDER_ADDR || actBusy) return;
+  actBusy = true;
+  try {
+    const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&limit=500&type=TRADE,REDEEM`, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const x = replay((await r.json()) as any[], resolved);
+    lHist.length = 0; lHist.push(...x.hist);
+    lRl.clear(); for (const [k, v] of x.rl) lRl.set(k, v);
+    for (const [id, h] of x.held) {
+      const p = lPos.get(id);
+      if (p && p.n > 0 && Math.abs(p.n - h.n) < 0.02) { p.avg = h.cost / h.n; p.rlp = h.rlp; } // цена входа ровно как у Polymarket
+    }
+  } catch { /* */ } finally { actBusy = false; }
+}
+setInterval(() => { void syncActivity(); }, 2000);
 const settled = new Set<string>();
+let posVal: number | null = null; // стоимость открытых позиций на счёте, $
 let liveQ: Promise<unknown> = Promise.resolve();
 const tokQ = new Map<string, Promise<unknown>>();
 /** Ордера по одному токену идут строго по очереди, а по разным (Up и Down) — одновременно: выход из двух поз не ждёт друг друга. */
@@ -1868,7 +1918,6 @@ function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): v
   lPos.set(tokenId, p);
   if (p.n === 0) lTrig.delete(tokenId);
   lReal += real;
-  if (real !== 0) { lHist.push({ t: Date.now(), real }); if (lHist.length > 5000) lHist.shift(); }
   lRl.set(tokenId, (lRl.get(tokenId) ?? 0) + real);
 }
 /** У биржи поля making/taking перепутаны: определяем, где акции, а где доллары, по правдоподобной цене (0..1], ближайшей к ожидаемой. */
@@ -1985,6 +2034,8 @@ async function syncPositions(): Promise<void> {
     const known = new Set<string>();
     for (const m of mktAll.values()) { known.add(m.m.upTokenId); known.add(m.m.downTokenId); }
     const seen = new Set<string>();
+    for (const x of arr) if (x.redeemable && (Number(x.curPrice) === 0 || Number(x.curPrice) === 1)) resolved.set(String(x.asset), Number(x.curPrice));
+    posVal = arr.reduce((a, x) => a + (Number(x.currentValue) || 0), 0);
     for (const x of arr) {
       const id = String(x.asset ?? "");
       if (!known.has(id)) continue;
@@ -2027,7 +2078,7 @@ function liveState(key: string, slug: string, since: number): any {
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
   const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir }));
-  return { bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -2340,11 +2391,11 @@ const srv = http.createServer(async (req, res) => {
       let since = Number(url.searchParams.get("since") ?? "0") || 0, last = "", at = 0;
       const iv = setInterval(() => {
         const j = liveState(key, slug, since);
-        const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs]);
+        const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs, j.eq]);
         if (sig === last && Date.now() - at < 1000) return;
         last = sig; at = Date.now(); since = j.evMax;
         res.write("data: " + JSON.stringify(j) + "\n\n");
-      }, 10);
+      }, 50);
       res.on("close", () => clearInterval(iv));
       return;
     }
@@ -2357,7 +2408,7 @@ const srv = http.createServer(async (req, res) => {
       });
       res.write(": ok\n\n");
       const st: Stream = { key: url.searchParams.get("key") ?? "BTC|5", pin: url.searchParams.get("slug") ?? "", slug: "", lastSeq: 0, sig: "", tick: 0, lastErr: 0, res };
-      const run = (): void => { try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); } };
+      const run = (): void => { if (res.writableNeedDrain) return; try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); } };
       flushers.add(run);
       const iv = setInterval(run, STREAM_MS);
       const stop = (): void => { clearInterval(iv); flushers.delete(run); };
