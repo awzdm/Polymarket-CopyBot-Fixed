@@ -40,7 +40,14 @@ const COINS: Array<{ short: string; name: string; sym: string }> = [
   { short: "XRP", name: "XRP", sym: "XRPUSDT" },
   { short: "DOGE", name: "Dogecoin", sym: "DOGEUSDT" },
 ];
-const STREAM_MS = 100; // как часто шлём данные в браузер
+const STREAM_MS = 100;
+const flushers = new Set<() => void>();
+let kicked = false;
+function kick(): void {
+  if (kicked) return;
+  kicked = true;
+  setTimeout(() => { kicked = false; for (const f of flushers) f(); }, 5);
+} // как часто шлём данные в браузер
 const TRADE_CAP = 5000; // сколько сделок помним по токену
 
 // ───────────────────────── рынки ─────────────────────────
@@ -232,6 +239,7 @@ function handleWsMessage(raw: string): void {
       pushTrade({ t, px, sz, side: String(ev.side).toUpperCase() === "SELL" ? "SELL" : "BUY", tokenId: String(ev.asset_id) });
     }
   }
+  kick();
 }
 
 function connectWs(): void {
@@ -618,7 +626,7 @@ setInterval(() => {
       if (any) c.res.write("data: " + JSON.stringify(msg) + "\n\n");
     } catch { pxClients.delete(c); }
   }
-}, 40);
+}, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
@@ -653,6 +661,8 @@ function streamTick(st: Stream): void {
   const pk = pickMk(st);
   const mk = pk.mk;
   if (mk) { if (!warmSeen.has(mk.m.eventSlug) && clobSvc && !MOCK) void Promise.resolve(clobSvc.warmMeta?.([mk.m.upTokenId, mk.m.downTokenId])).catch(() => undefined); warmSeen.set(mk.m.eventSlug, Date.now()); lastLivePoll = Date.now(); }
+  const nx = pk.nav?.next ? mktAll.get(pk.nav.next) : undefined;
+  if (nx && clobSvc && !MOCK && !warmSeen.has(nx.m.eventSlug)) { warmSeen.set(nx.m.eventSlug, Date.now()); void Promise.resolve(clobSvc.warmMeta?.([nx.m.upTokenId, nx.m.downTokenId])).catch(() => undefined); }
   if (!mk) {
     if (Date.now() - st.lastErr > 1000) {
       st.lastErr = Date.now();
@@ -698,7 +708,7 @@ function streamTick(st: Stream): void {
   if (fresh.length) msg.tr = reset ? fresh.slice(-300) : fresh;
   if (reset) msg.hist = true;
 
-  if (reset || st.tick % 5 === 0) msg.prof = { up: profile(up, mk.openMs), down: profile(dn, mk.openMs) };
+  if (reset || st.tick % 16 === 0) msg.prof = { up: profile(up, mk.openMs), down: profile(dn, mk.openMs) };
   st.tick++;
   st.res.write("data: " + JSON.stringify(msg) + "\n\n");
 }
@@ -894,6 +904,7 @@ function ensureS(){
   if(!S.pend)S.pend=[];if(!S.tpsl)S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};if(!S.mid)S.mid={Up:50,Down:50};if(!S.rl)S.rl={Up:0,Down:0};if(!S.orders)S.orders=[];
   return S;
 }
+var SENT=[];
 var SND=true,AC=null,quiet=false,cHeld=false,PIN="",NAV=null,PING_C=null,lastEv=-1;
 try{SND=localStorage.getItem("snd")!=="0"}catch(e){}
 function beep(kind){
@@ -916,12 +927,10 @@ function PSP(){return PAPER.keys[coin+"|"+win]||null}
 function PS(){return REAL?LIVE:PSP()}
 function rpost(p,b,cb){
   fetch(p+"?t="+encodeURIComponent(tk),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b)})
-    .then(function(r){return r.json()}).then(cb).catch(function(){toast("⛔ нет связи с сервером")});
+    .then(function(r){return r.json()}).then(cb).catch(function(){cb({ok:false,err:"нет связи с сервером"})});
 }
-function pollLive(){
-  var t0=performance.now();
-  fetch("/api/live?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(M?M.slug:"")+"&since="+Math.max(0,lastEv)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
-    PING_C=Math.round(performance.now()-t0);LIVE.ordMs=j.ordMs;LIVE.mktMs=j.mktMs;LIVE.limMs=j.limMs;
+function applyLive(j){
+    LIVE.ordMs=j.ordMs;LIVE.mktMs=j.mktMs;LIVE.limMs=j.limMs;
     if(j.tpsl)LIVE.tpsl=j.tpsl;
     LIVE.pend=j.pend||[];
     if(typeof j.evMax==="number"){
@@ -930,9 +939,23 @@ function pollLive(){
     }
     LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=j.real||0;
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
-    LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}});
+    LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}}).concat(SENT);
     if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
-    userOff=false;REAL=LIVE.armed;updReal();
+    if(!LIVE.armed)userOff=false;REAL=LIVE.armed;updReal();
+}
+var liveES=null,liveId="",sseAt=0;
+function liveQS(){return "?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(M?M.slug:"")+"&since="+Math.max(0,lastEv)+"&t="+encodeURIComponent(tk)}
+function liveConnect(){
+  var id=coin+"|"+win+"|"+(M?M.slug:"");if(id===liveId)return;liveId=id;
+  if(liveES)liveES.close();
+  liveES=new EventSource("/api/livestream"+liveQS());
+  liveES.onmessage=function(e){sseAt=Date.now();applyLive(JSON.parse(e.data))};
+}
+setInterval(liveConnect,50);
+function pollLive(){
+  var t0=performance.now();
+  fetch("/api/live"+liveQS(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
+    PING_C=Math.round(performance.now()-t0);if(Date.now()-sseAt>2000)applyLive(j);
   }).catch(function(){});
 }
 function updReal(){
@@ -947,12 +970,16 @@ el("bReal").onclick=function(){
   rpost("/api/arm",{on:true},function(r){toast(r.ok?"РЕАЛ ВКЛЮЧЁН":"⛔ "+r.err);pollLive()});
 };
 function realOrder(tok,side,kind,n,q,topup,exit){
+  var t0=performance.now(),o=null;
+  if(kind==="lim"){o={id:"s"+t0,tok:tok,side:side,q:q,sz:n,rem:n,ahead:0};SENT.push(o);LIVE.orders.push(o)}else toast("отправляю…");
   rpost("/api/order",{exit:!!exit,topup:!!topup,key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:side,kind:kind,n:n,q:q},function(r){
+    if(o){SENT.splice(SENT.indexOf(o),1);LIVE.orders=LIVE.orders.filter(function(x){return x!==o})}
+    if(r.ok)r.msg+=" · всего "+Math.round(performance.now()-t0)+" мс";
     if(r.ok){if(r.fill)FL[tok][Math.round(r.fill.px)]={t:Date.now(),side:side,sz:r.fill.n};toast(r.msg);if(kind==="mkt")beep(side==="BUY"?"in":"out")}else{toast("⛔ "+r.err);beep("err")}
     pollLive();
   });
 }
-setInterval(pollLive,1000);pollLive();
+setInterval(pollLive,5000);pollLive(); // пинг и страховка
 function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
 var toastT=null;
 function toast(msg){var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},2400)}
@@ -1091,7 +1118,7 @@ function onClickBook(tok,e){
   var v=V[tok],S=PS();if(!v.have||!S||!M)return;
   var x=e.offsetX,y=e.offsetY;if(x<v.vx0)return;
   var q=Math.max(1,Math.min(99,Math.round(v.cen+(v.Hc/2-y)/RH))),n=PAPER.size;
-  if(Date.now()<rLast)return;rLast=Date.now()+(REAL?350:0);
+  if(Date.now()<rLast)return;rLast=Date.now()+(REAL?80:0);
   if(cHeld&&e.button===0){setTpSl(tok,q);return}
   if(vHeld&&e.button===0){setPend(tok,q);return}
   if(e.button===1){cancelAt(tok,q);return}
@@ -1248,7 +1275,7 @@ function draw(tok,dt){
   // плавный автоцентр: лестница едет за ценой с затуханием, без рывков
   if(auto){v.cen+=(v.tgt-v.cen)*(1-Math.exp(-dt/110));if(Math.abs(v.tgt-v.cen)<0.004)v.cen=v.tgt}
   var R=H/RH,qHi=Math.min(99,Math.ceil(v.cen+R/2+1)),qLo=Math.max(1,Math.floor(v.cen-R/2-1));
-  var az=1-Math.exp(-dt/65),q,y,top,curMax=1,curP=1,pr=PR[tok];
+  var az=1-Math.exp(-dt/18),q,y,top,curMax=1,curP=1,pr=PR[tok];
 
   // плавное изменение объёмов: съеденное уходит постепенно, новое нарастает
   for(q=1;q<=99;q++){
@@ -1769,7 +1796,7 @@ setInterval(() => {
     if (mk) ids.push(mk.m.upTokenId, mk.m.downTokenId);
   }
   if (ids.length) void Promise.resolve(clobSvc.warmMeta?.(ids)).catch(() => undefined);
-}, 60_000);
+}, 15_000);
 let lastOrdMs: number | null = null, lastMktMs: number | null = null, lastLimMs: number | null = null;
 interface LPend { id: number; slug: string; key: string; tok: "Up" | "Down"; tokenId: string; q: number; dir: "down" | "up"; n: number }
 const lPend: LPend[] = [];
@@ -1826,6 +1853,35 @@ function fakeClob(): any {
     async cancelOrders(ids: string[]) { for (const o of ids) od.set(o, { size_matched: "0", status: "CANCELED" }); return {}; },
   };
 }
+function connectUser(): void {
+  const c = clobSvc.getApiCreds();
+  const sock = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/user");
+  let ping: NodeJS.Timeout | null = null;
+  sock.on("open", () => {
+    sock.send(JSON.stringify({ type: "user", auth: { apiKey: c.key, secret: c.secret, passphrase: c.passphrase } }));
+    ping = setInterval(() => { try { sock.send("PING"); } catch { /* */ } }, 10_000);
+    console.log("[dom] личный поток ордеров подключён");
+  });
+  sock.on("message", (d) => {
+    try {
+      const j = JSON.parse(d.toString());
+      for (const e of Array.isArray(j) ? j : [j]) {
+        if (e.event_type !== "order") continue;
+        const o = lOrders.find((x) => x.id === e.id);
+        if (!o) continue;
+        const m = Number(e.size_matched ?? 0);
+        if (m > o.matched) {
+          applyL(o.tokenId, o.side, o.q / 100, m - o.matched);
+          pushEv(o.side === "BUY" ? "in" : "out", `Лимитка исполнена: ${o.tok} ${(m - o.matched).toFixed(2)} @ ${o.q}¢`);
+          o.matched = m;
+        }
+        if (e.type === "CANCELLATION" || o.matched >= o.sz - 1e-9) lOrders.splice(lOrders.indexOf(o), 1);
+      }
+    } catch { /* PONG */ }
+  });
+  sock.on("close", () => { if (ping) clearInterval(ping); setTimeout(connectUser, 1000); });
+  sock.on("error", () => { try { sock.close(); } catch { /* */ } });
+}
 async function initLive(): Promise<void> {
   if (!LIVE_ENV) return;
   if (!TOKEN) { liveErr = "реал отказан: задай DOM_TOKEN (иначе любой, кто знает ссылку, сможет торговать твоими деньгами) и открывай ?t=<токен>"; console.log("[dom] " + liveErr); return; }
@@ -1849,6 +1905,7 @@ async function initLive(): Promise<void> {
       apiCreds: k && sc && ps ? { key: k, secret: sc, passphrase: ps } : undefined,
     }, (createLogger as any)(false));
     liveErr = "";
+    connectUser();
     // Ключи биржи (те же, что для торговли) нужны ещё и для настоящего Chainlink-потока Polymarket — берём их, если отдельно не заданы
     if (!(PM_KEY && PM_SECRET && PM_PASS)) {
       try {
@@ -1976,7 +2033,7 @@ async function liveOrder(b: any): Promise<any> {
       const capC = Math.min(99, askx + 3 + k);
       if (remainingB * capC / 100 > MAX_USD) { if (got > 0) break; throw new Error(`лимит ордера $${MAX_USD}: ${remainingB} шт × ~${askx}¢ — уменьши объём`); }
       try {
-        const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: askx / 100, size: remainingB, maxSlippagePct: 0.5, maxBuyPrice: capC / 100, priceAtCap: true, allowBelowMin: true, snapshot: k === 0 ? snapOf(tokenId) : undefined });
+        const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: askx / 100, size: remainingB, maxSlippagePct: 0.5, maxBuyPrice: capC / 100, priceAtCap: true, allowBelowMin: true, snapshot: snapOf(tokenId) });
         const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), askx / 100);
         if (f.sh <= 0) throw new Error("не исполнилось");
         applyL(tokenId, "BUY", f.avg, f.sh);
@@ -2000,13 +2057,13 @@ async function liveOrder(b: any): Promise<any> {
   let remaining = Math.min(Number.isFinite(nRaw) && nRaw > 0 ? nRaw : have.n, have.n);
   let sold = 0, usd = 0, lastErr = "", minErr = false, toppedUp = false;
   const MINSZ = 5;
-  for (let k = 0; k < 14 && remaining >= 0.01; k++) {
+  for (let k = 0; (k < 14 || Date.now() - tOrd0 < 10_000) && k < 70 && remaining >= 0.01; k++) {
     const bk2 = aggBook(tokenId);
     const ref = Math.max(0.01, (bk2 && bk2.b.length ? bk2.b[0][0] : (bestBid ?? 1)) / 100);
     const sz = Math.floor(remaining * 100) / 100; // у биржи точность продажи — 2 знака
     if (sz < 0.01) break;
     try {
-      const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ref, size: sz, maxSlippagePct: k < 2 ? 60 : 90, allowBelowMin: true, snapshot: k === 0 ? snapOf(tokenId) : undefined });
+      const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ref, size: sz, maxSlippagePct: k < 2 ? 60 : 90, allowBelowMin: true, snapshot: snapOf(tokenId) });
       const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ref);
       if (f.sh <= 0) throw new Error("не исполнилось");
       applyL(tokenId, "SELL", f.avg, f.sh);
@@ -2018,8 +2075,8 @@ async function liveOrder(b: any): Promise<any> {
         // биржа пишет реальный баланс (в микро-акциях): подгоняем размер под него
         const m = /balance[^0-9]*(\d{4,})/i.exec(lastErr);
         const actual = m ? Number(m[1]) / 1e6 : 0;
-        if (actual > 0 && actual < sz) { const p0 = lPos.get(tokenId); if (p0) p0.n = actual; remaining = Math.min(remaining, actual); continue; }
-        await new Promise((r2) => setTimeout(r2, 500)); // токены после покупки приходят на счёт не сразу
+        if (actual > 0 && actual < sz && Date.now() - tOrd0 > 4000) { const p0 = lPos.get(tokenId); if (p0) p0.n = actual; remaining = Math.min(remaining, actual); continue; }
+        await new Promise((r2) => setTimeout(r2, 150)); // токены после покупки приходят на счёт не сразу
       } else if (/minimum|min size|lower than|too small|below/i.test(lastErr)) {
         minErr = true;
         if (b.topup && !toppedUp) {
@@ -2066,12 +2123,12 @@ async function liveCancel(b: any): Promise<any> {
   for (const o of pr) lPend.splice(lPend.indexOf(o), 1);
   if (!sel.length) return { ok: true, count: pr.length };
   try { await clobSvc.cancelOrders(sel.map((o) => o.id)); } catch (e) { if (!/not found|cancel|matched|no order|does not exist/i.test((e as Error).message)) throw new Error("не отменилось: " + (e as Error).message); }
-  await reconcile(sel);
   for (const o of sel) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
+  void reconcile(sel); // ответ сразу, досчитываем исполнения в фоне
   return { ok: true, count: sel.length + pr.length };
 }
 async function reconcile(list: LOrd[]): Promise<void> {
-  for (const o of list) {
+  await Promise.all(list.map(async (o) => {
     try {
       const r: any = await clobSvc.getOrder(o.id);
       const m = Number(r?.size_matched ?? 0);
@@ -2080,17 +2137,18 @@ async function reconcile(list: LOrd[]): Promise<void> {
       if (st.startsWith("CANCEL") || st === "MATCHED" || st === "EXPIRED" || o.matched >= o.sz - 1e-9) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
       o.fails = 0;
     } catch {
-      if (++o.fails >= 5) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
+      if (++o.fails >= 20) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
     }
-  }
+  }));
 }
+let reconciling = false;
 setInterval(() => {
   if (armed && Date.now() - lastLivePoll > 60_000) { armed = false; lPend.length = 0; console.log("[dom] РЕАЛ выключен: от страницы нет сигнала 60 с (закрыта/уснула вкладка/нет сети)"); }
   if (clobSvc && lOrders.length) {
     for (const o of [...lOrders]) if (Date.now() > o.closeMs + 30_000) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
-    void reconcile([...lOrders]);
+    if (!reconciling) { reconciling = true; void reconcile([...lOrders]).finally(() => { reconciling = false; }); }
   }
-}, 1500);
+}, 2000); // только подстраховка
 async function livePend(b: any): Promise<any> {
   if (!clobSvc) throw new Error("реал не включён");
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
@@ -2174,6 +2232,7 @@ function readBody(req: http.IncomingMessage): Promise<any> {
 }
 const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
 
+const inflight = new Set<Promise<any>>(); // лимитки на покупку, которые сейчас в пути
 const srv = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
@@ -2195,7 +2254,11 @@ const srv = http.createServer(async (req, res) => {
         return;
       }
       const job = (): Promise<any> => (url.pathname === "/api/order" ? liveOrder(b) : url.pathname === "/api/tpsl" ? liveTpsl(b) : url.pathname === "/api/pend" ? livePend(b) : liveCancel(b));
-      const p = runTok(tokKeyOf(b), job); // по одному токену — по очереди, Up и Down параллельно
+      let p: Promise<any>;
+      if (url.pathname === "/api/order" && b.kind === "lim" && b.side === "BUY") { // не ждут очереди
+        const q = job(); inflight.add(q); const done = (): void => { inflight.delete(q); }; q.then(done, done); p = q;
+      } else if (url.pathname === "/api/cancel") p = Promise.allSettled([...inflight]).then(job);
+      else p = runTok(tokKeyOf(b), job); // по одному токену — по очереди, Up и Down параллельно
       try { jsonOut(res, await p); }
       catch (e) { console.log("[dom] реал: отказ:", (e as Error).message); jsonOut(res, { ok: false, err: (e as Error).message }); }
       return;
@@ -2226,6 +2289,20 @@ const srv = http.createServer(async (req, res) => {
       res.on("error", stop);
       return;
     }
+    if (url.pathname === "/api/livestream") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
+      const key = url.searchParams.get("key") ?? "BTC|5", slug = url.searchParams.get("slug") ?? "";
+      let since = Number(url.searchParams.get("since") ?? "0") || 0, last = "", at = 0;
+      const iv = setInterval(() => {
+        const j = liveState(key, slug, since);
+        const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs]);
+        if (sig === last && Date.now() - at < 1000) return;
+        last = sig; at = Date.now(); since = j.evMax;
+        res.write("data: " + JSON.stringify(j) + "\n\n");
+      }, 10);
+      res.on("close", () => clearInterval(iv));
+      return;
+    }
     if (url.pathname === "/api/stream") {
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -2235,10 +2312,10 @@ const srv = http.createServer(async (req, res) => {
       });
       res.write(": ok\n\n");
       const st: Stream = { key: url.searchParams.get("key") ?? "BTC|5", pin: url.searchParams.get("slug") ?? "", slug: "", lastSeq: 0, sig: "", tick: 0, lastErr: 0, res };
-      const iv = setInterval(() => {
-        try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); }
-      }, STREAM_MS);
-      const stop = (): void => { clearInterval(iv); };
+      const run = (): void => { try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); } };
+      flushers.add(run);
+      const iv = setInterval(run, STREAM_MS);
+      const stop = (): void => { clearInterval(iv); flushers.delete(run); };
       req.on("close", stop);
       res.on("close", stop);
       res.on("error", stop);
