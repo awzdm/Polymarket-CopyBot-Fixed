@@ -773,6 +773,15 @@ canvas{user-select:none;-webkit-user-select:none}
 .vsp{cursor:col-resize;position:relative}.vsp:hover,.vsp.drag{background:var(--acc);opacity:.5}
 .rsz{flex:none;height:8px;cursor:row-resize;position:relative}.rsz:hover,.rsz.drag{background:var(--acc);opacity:.5}
 @media (max-width:900px){html,body{height:auto}body{overflow:auto}.main{display:block}.grid{height:85vh}.charts{height:90vh;margin-top:8px}.vsp{display:none}}
+/* чтобы меняющийся текст не двигал страницу */
+#stat{order:99;flex:0 0 100%;height:16px;line-height:16px}
+#stat,.box h3,#fin,#head,#posUp,#posDown{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-variant-numeric:tabular-nums}
+.box h3{flex:none;height:28px}
+#fin,#head{flex-wrap:nowrap}
+.info>div{flex:1 1 0!important}
+.foot{height:100px;flex:none;overflow:hidden}
+#posUp,#posDown{display:block;height:18px}
+.foot .frow:last-child{flex-wrap:nowrap;overflow:hidden;white-space:nowrap}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
