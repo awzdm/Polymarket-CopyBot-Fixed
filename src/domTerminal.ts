@@ -2159,13 +2159,14 @@ async function liveOrderRaw(b: any): Promise<any> {
       const capC = Math.min(99, askx + 3 + k);
       if (remainingB * capC / 100 > MAX_USD) { if (got > 0) break; throw new Error(`лимит ордера $${MAX_USD}: ${remainingB} шт × ~${askx}¢ — уменьши объём`); }
       try {
-        const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: askx / 100, size: remainingB, maxSlippagePct: 0.5, maxBuyPrice: capC / 100, priceAtCap: true, allowBelowMin: true, snapshot: snapOf(tokenId) });
+        const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: askx / 100, size: remainingB, maxSlippagePct: 0.5, maxBuyPrice: 0.99, priceAtCap: true, allowBelowMin: true, snapshot: snapOf(tokenId) });
         const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), askx / 100);
         if (f.sh <= 0) throw new Error("не исполнилось");
         applyL(tokenId, "BUY", f.avg, f.sh);
         got += f.sh; spent += f.sh * f.avg; remainingB -= f.sh;
       } catch (e) {
         lastE = (e as Error).message;
+        reqLog.push({ at: Date.now(), ms: 0, what: "отказ: " + lastE.slice(0, 90) });
         if (/no orders|not.*match|fully filled|liquidity|не исполнилось|FAK/i.test(lastE)) { await new Promise((r2) => setTimeout(r2, 40)); continue; }
         break;
       }
@@ -2189,7 +2190,7 @@ async function liveOrderRaw(b: any): Promise<any> {
     const sz = Math.floor(remaining * 100) / 100; // у биржи точность продажи — 2 знака
     if (sz < 0.01) break;
     try {
-      const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ref, size: sz, maxSlippagePct: k < 2 ? 60 : 90, allowBelowMin: true, snapshot: snapOf(tokenId) });
+      const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ref, size: sz, maxSlippagePct: 99, allowBelowMin: true, snapshot: snapOf(tokenId) });
       const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ref);
       if (f.sh <= 0) throw new Error("не исполнилось");
       applyL(tokenId, "SELL", f.avg, f.sh);
@@ -2197,6 +2198,7 @@ async function liveOrderRaw(b: any): Promise<any> {
       // часть ушла — сразу добиваем остаток по свежему стакану
     } catch (e) {
       lastErr = (e as Error).message;
+      reqLog.push({ at: Date.now(), ms: 0, what: "отказ: " + lastErr.slice(0, 90) });
       if (/balance|allowance/i.test(lastErr)) {
         // биржа пишет реальный баланс (в микро-акциях): подгоняем размер под него
         const m = /balance[^0-9]*(\d{4,})/i.exec(lastErr);
@@ -2338,10 +2340,11 @@ setInterval(() => {
     const bid = bk && bk.b.length ? bk.b[0][0] : null;
     if (bid === null) continue;
     const hit = t.tp !== null && bid >= t.tp ? "tp" : (t.sl !== null && bid <= t.sl ? "sl" : null);
-    if (!hit) continue;
+    if (!hit || exiting.has(tokenId)) continue;
     lTrig.delete(tokenId);
+    exiting.add(tokenId);
     const job = (): Promise<any> => liveOrder({ key: t.key, slug: t.slug, tok: t.tok, side: "SELL", kind: "mkt", n: p.n });
-    runTok(tokenId, job).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
+    runTok(tokenId, job).finally(() => exiting.delete(tokenId)).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
       pushEv("err", `${hit === "tp" ? "Тейк" : "Стоп"} не сработал: ${e.message}`);
       const mk = mktAll.get(t.slug);
       if (mk && mk.m.closeTimeMs > Date.now()) lTrig.set(tokenId, t); // пробуем снова
@@ -2358,6 +2361,7 @@ function readBody(req: http.IncomingMessage): Promise<any> {
 }
 const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
 
+const exiting = new Set<string>(); // токены, по которым выход уже летит
 const inflight = new Set<Promise<any>>(); // лимитки на покупку, которые сейчас в пути
 const srv = http.createServer(async (req, res) => {
   try {
@@ -2383,6 +2387,10 @@ const srv = http.createServer(async (req, res) => {
       let p: Promise<any>;
       if (url.pathname === "/api/order" && b.kind === "lim" && b.side === "BUY") { // не ждут очереди
         const q = job(); inflight.add(q); const done = (): void => { inflight.delete(q); }; q.then(done, done); p = q;
+      } else if (url.pathname === "/api/order" && b.exit) {
+        const id = tokKeyOf(b);
+        if (exiting.has(id)) { jsonOut(res, { ok: false, err: "выход уже идёт, жди" }); return; }
+        exiting.add(id); p = runTok(id, job); const done = (): void => { exiting.delete(id); }; p.then(done, done);
       } else if (url.pathname === "/api/cancel") p = Promise.allSettled([...inflight]).then(job);
       else p = runTok(tokKeyOf(b), job); // по одному токену — по очереди, Up и Down параллельно
       try { jsonOut(res, await p); }
