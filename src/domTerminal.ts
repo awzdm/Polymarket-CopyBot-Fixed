@@ -733,7 +733,7 @@ body.real{box-shadow:inset 0 0 0 3px #e0314b}
 .head{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
 .head b{font-size:14px}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
-@media (max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:760px){body:not(.embed) .grid{grid-template-columns:minmax(0,1fr)}}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .box h3{margin:0;padding:5px 10px;font-size:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
 canvas{display:block;width:100%}
@@ -772,7 +772,7 @@ canvas{user-select:none;-webkit-user-select:none}
 .charts canvas{flex:1 1 0;min-height:0;width:100%;height:0}
 .vsp{cursor:col-resize;position:relative}.vsp:hover,.vsp.drag{background:var(--acc);opacity:.5}
 .rsz{flex:none;height:8px;cursor:row-resize;position:relative}.rsz:hover,.rsz.drag{background:var(--acc);opacity:.5}
-@media (max-width:900px){html,body{height:auto}body{overflow:auto}.main{display:block}.grid{height:85vh}.charts{height:90vh;margin-top:8px}.vsp{display:none}}
+@media (max-width:900px){body:not(.embed){height:auto;overflow:auto}body:not(.embed) .main{display:block}body:not(.embed) .grid{height:85vh}body:not(.embed) .charts{height:90vh;margin-top:8px}body:not(.embed) .vsp{display:none}}
 /* чтобы меняющийся текст не двигал страницу */
 #stat{order:99;flex:0 0 100%;height:16px;line-height:16px}
 #stat,.box h3,#fin,#head,#posUp,#posDown{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;font-variant-numeric:tabular-nums}
@@ -782,6 +782,21 @@ canvas{user-select:none;-webkit-user-select:none}
 .foot{height:100px;flex:none;overflow:hidden}
 #posUp,#posDown{display:block;height:18px}
 .foot .frow:last-child{flex-wrap:nowrap;overflow:hidden;white-space:nowrap}
+/* финрез и кнопки всегда видны, обрезается только длинный текст */
+#fin{flex:0 1 62%!important}#fStat{order:99}
+/* режим двух монет */
+body.embed{padding:3px 6px}body.embed .top{gap:3px 4px;margin-bottom:2px}body.embed .btn{padding:1px 6px;font-size:11px}
+body.embed #realBar,body.embed #stat{display:none}body.embed .info{margin-bottom:3px}body.embed .info>div{padding:2px 8px!important}
+body.embed .foot{height:74px;padding:2px 6px}body.embed .frow{margin:1px 0}
+body.embed #bMode,body.embed #bPal,body.embed #bProf,body.embed #bDens,body.embed #bMinus,body.embed #bPlus,body.embed #bZm,body.embed #bZp{display:none}
+body.embed .seg:has(#bMinus),body.embed .seg:has(#bZm){display:none}
+body.embed .info{flex-direction:column;flex-wrap:nowrap;gap:2px}body.embed .info>div{flex:none!important;height:24px}body.embed #fin{align-items:center}
+body.embed .grid{gap:0}body.embed .grid .vsp{width:4px}body.embed .grid{grid-template-columns:minmax(0,var(--ba,1fr)) 4px minmax(0,var(--bb,1fr))}
+body.embed .foot .chp{padding:1px 3px}body.embed .foot input{width:44px}
+body.embed #theme,body.embed .top>b.mut[title="версия файла"]{display:none}
+body.embed .foot{height:84px}body.embed .foot .frow:first-child{flex-wrap:nowrap;overflow:hidden;gap:3px}body.embed .foot .frow:first-child .mut{display:none}
+body.embed #bHelp,body.embed .top .seg .mut{display:none}
+body.emb2 #fin{visibility:hidden}body.emb2 #bReal,body.emb2 #bal,body.emb2 #theme,body.emb2 #bDual,body.emb2 #bDir{display:none}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -794,7 +809,7 @@ canvas{user-select:none;-webkit-user-select:none}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button><button class="btn sm" id="bLog">📋 копировать логи</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -824,7 +839,10 @@ var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=t
 var PRW=62,VOLW=118,PROWF=64,OW=72,DMULTS=[2.5,4,6,10];
 var qs=new URLSearchParams(location.search),tk=qs.get("t")||"";
 try{var sv=JSON.parse(localStorage.getItem("domSel")||"{}");if(sv.coin)coin=sv.coin;if(sv.win)win=sv.win;if(sv.light)document.documentElement.classList.add("light");if(sv.mode)mode=sv.mode;if(sv.bscale)bscale=sv.bscale;if(sv.pal)pal=sv.pal;if(sv.rowh)RH=sv.rowh;if(sv.prof===false)showProf=false;if(sv.dmult)dmult=sv.dmult;if(sv.zone)zoneA=sv.zone}catch(e){}
+var EMB=Number(qs.get("embed"))||0;
+if(EMB){coin=qs.get("coin")||coin;document.body.classList.add("embed","emb"+EMB);PRW=40;VOLW=82;PROWF=38;OW=50;document.addEventListener("mouseenter",function(){window.focus()});document.documentElement.addEventListener("mouseenter",function(){window.focus()})}
 
+var sv0="BTC";try{sv0=JSON.parse(localStorage.getItem("domSel")||"{}").coin||"BTC"}catch(e){}
 var PC={};
 function palette(){
   var light=document.documentElement.classList.contains("light"),tg=(pal==="tiger"),key=(light?"L":"D")+(tg?"T":"G");
@@ -859,7 +877,7 @@ clearAll();
 function esc(s){return String(s).replace(/[&<>]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[c]})}
 function el(id){return document.getElementById(id)}
 function pad(n){return String(n).padStart(2,"0")}
-function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,zone:zoneA,light:document.documentElement.classList.contains("light")}))}catch(e){}}
+function save(){try{localStorage.setItem("domSel",JSON.stringify({coin:EMB?sv0:coin,win:win,mode:mode,bscale:bscale,pal:pal,rowh:RH,prof:showProf,dmult:dmult,zone:zoneA,light:document.documentElement.classList.contains("light")}))}catch(e){}}
 function btn(label,on,fn){var b=document.createElement("button");b.className="btn"+(on?" on":"");b.textContent=label;b.onclick=fn;return b}
 function fmt(n,d){return Number(n).toFixed(d)}
 function k(n){n=Number(n);return n>=1000?(n/1000).toFixed(1)+"K":n.toFixed(n<10?1:0)}
@@ -880,6 +898,9 @@ function updBtns(){
   el("bDens").textContent="плотность ×"+dmult;
 }
 function booksH(){var cv=el("cUp"),bx=cv.parentNode,h3=bx.querySelector("h3"),ft=bx.querySelector(".foot");return Math.max(150,Math.floor(bx.clientHeight-(h3?h3.offsetHeight:28)-(ft?ft.offsetHeight:80)-2))}
+el("bDual").textContent=EMB?"1 монета":"BTC+ETH";el("bDir").style.display=EMB?"":"none";
+el("bDual").onclick=function(){top.location.href=(EMB?"/":"/dual")+"?t="+encodeURIComponent(tk)};
+el("bDir").onclick=function(){var b=parent.document.body,d=b.style.flexDirection==="row"?"column":"row";b.style.flexDirection=d;try{localStorage.setItem("dualDir2",d)}catch(e){}};
 el("bHelp").onclick=function(){el("help").classList.toggle("show")};
 el("bPrev").onclick=function(){if(NAV&&NAV.prev){PIN=NAV.prev;connect()}};
 el("bNext").onclick=function(){if(NAV&&NAV.next){PIN=NAV.next;connect()}};
@@ -909,8 +930,8 @@ el("bZm").onclick=function(){zoneA=Math.max(0.08,zoneA/1.25);save()};
 
 // ───── бумажная торговля ─────
 var PAPER={size:50,real:0,nid:1,log:[],keys:{}},HOV=null,tabJ=false,jDirty=true;
-try{var pj=JSON.parse(localStorage.getItem("paperV1")||"null");if(pj&&pj.keys){PAPER=pj;PAPER.log=PAPER.log||[];PAPER.size=PAPER.size||50;PAPER.real=PAPER.real||0;PAPER.nid=PAPER.nid||1}}catch(e){}
-function psave(){try{localStorage.setItem("paperV1",JSON.stringify(PAPER))}catch(e){}}
+try{var pj=JSON.parse(localStorage.getItem("paperV1"+(EMB===2?"_2":""))||"null");if(pj&&pj.keys){PAPER=pj;PAPER.log=PAPER.log||[];PAPER.size=PAPER.size||50;PAPER.real=PAPER.real||0;PAPER.nid=PAPER.nid||1}}catch(e){}
+function psave(){try{localStorage.setItem("paperV1"+(EMB===2?"_2":""),JSON.stringify(PAPER))}catch(e){}}
 function ensureS(){
   var kk=coin+"|"+win,S=PAPER.keys[kk];
   if(!S)S=PAPER.keys[kk]={slug:"",tpsl:{Up:{tp:null,sl:null},Down:{tp:null,sl:null}},pos:{Up:{n:0,avg:0},Down:{n:0,avg:0}},rl:{Up:0,Down:0},orders:[],lastBin:null,mid:{Up:50,Down:50}};
@@ -949,12 +970,12 @@ function applyLive(j){
     LIVE.eq=j.eq;if(EQ0===null&&typeof j.eq==="number"){EQ0=j.eq;try{localStorage.setItem("eq0",EQ0)}catch(e){}}
     if(typeof j.evMax==="number"){
       if(lastEv<0)lastEv=j.evMax;
-      else{(j.events||[]).forEach(function(e){if(e.id>lastEv){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
+      else{(j.events||[]).forEach(function(e){if(e.id>lastEv&&EMB!==2){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
     LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=realSince();
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}}).concat(SENT);
-    if(REAL&&!LIVE.armed&&!userOff){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
+    if(REAL&&!LIVE.armed&&!userOff&&!(Date.now()-Number(localStorage.getItem("offAt"))<5000)){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
     if(!LIVE.armed)userOff=false;REAL=LIVE.armed;updReal();
 }
 var liveES=null,liveId="",sseAt=0;
@@ -979,7 +1000,7 @@ function updReal(){
 }
 el("bReal").onclick=function(){
   if(!LIVE.on){toast("Реал не подключён: "+(LIVE.err||"задай DOM_LIVE=on, DOM_TOKEN, PRIVATE_KEY, FUNDER_ADDRESS"));return}
-  if(REAL){userOff=true;rpost("/api/arm",{on:false},function(r){toast(r.ok?"Реал выключен":"⛔ "+r.err);pollLive()});return}
+  if(REAL){userOff=true;try{localStorage.setItem("offAt",Date.now())}catch(e){}rpost("/api/arm",{on:false},function(r){toast(r.ok?"Реал выключен":"⛔ "+r.err);pollLive()});return}
   if(Date.now()>armConf){armConf=Date.now()+4000;toast("Нажми ещё раз за 4 секунды — включится торговля НАСТОЯЩИМИ деньгами");return}
   rpost("/api/arm",{on:true},function(r){toast(r.ok?"РЕАЛ ВКЛЮЧЁН":"⛔ "+r.err);pollLive()});
 };
@@ -995,15 +1016,15 @@ function realOrder(tok,side,kind,n,q,topup,exit){
 }
 setInterval(pollLive,5000);pollLive(); // пинг и страховка
 function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
-var toastT=null,OLOG=[];try{OLOG=JSON.parse(localStorage.getItem("olog1")||"[]")}catch(e){}
+var toastT=null,OLOG=[];try{OLOG=JSON.parse(localStorage.getItem("olog1"+(EMB===2?"_2":""))||"[]")}catch(e){}
 el("bLog").onclick=function(){
-  var txt=OLOG.join("\n");
+  var other=[];try{other=JSON.parse(localStorage.getItem("olog1"+(EMB===2?"":"_2"))||"[]")}catch(e){}var txt=OLOG.concat(other).sort().join("\n");
   if(!txt){toast("Логов пока нет: сделай реальную заявку");return}
   var fallback=function(){var a=document.createElement("textarea");a.value=txt;a.style.cssText="position:fixed;inset:10%;z-index:20;width:80%;height:80%";document.body.appendChild(a);a.select();a.onblur=function(){a.remove()}};
   if(navigator.clipboard)navigator.clipboard.writeText(txt).then(function(){toast("Скопировано строк: "+OLOG.length)}).catch(fallback);else fallback();
 };
 function toast(msg){
-  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>100)OLOG.shift();try{localStorage.setItem("olog1",JSON.stringify(OLOG))}catch(e){}}
+  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>100)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
   var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},String(msg).indexOf("⏱")>=0?12000:2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
@@ -1783,10 +1804,10 @@ function ui(){
 
 // ───── раскладка как в Tiger: стаканы слева, графики справа друг над другом; границы двигаются мышкой ─────
 (function(){
-  var root=document.documentElement.style,main=el("main"),box=el("charts"),R=0.6,RH2=0.5,BB=0.5;
-  try{var z=JSON.parse(localStorage.getItem("layout3")||"{}");if(z.r>=0.25&&z.r<=0.8)R=z.r;if(z.h>=0.15&&z.h<=0.85)RH2=z.h;if(z.b>=0.2&&z.b<=0.8)BB=z.b}catch(e){}
+  var root=document.documentElement.style,main=el("main"),box=el("charts"),R=EMB?0.66:0.6,RH2=0.5,BB=0.5;
+  try{var z=JSON.parse(localStorage.getItem(EMB?"layout3e":"layout3")||"{}");if(z.r>=0.25&&z.r<=0.8)R=z.r;if(z.h>=0.15&&z.h<=0.85)RH2=z.h;if(z.b>=0.2&&z.b<=0.8)BB=z.b}catch(e){}
   function apply(){root.setProperty("--la",(R*10).toFixed(2)+"fr");root.setProperty("--ra",((1-R)*10).toFixed(2)+"fr");root.setProperty("--ba",(BB*10).toFixed(2)+"fr");root.setProperty("--bb",((1-BB)*10).toFixed(2)+"fr");root.setProperty("--c1",(RH2*10).toFixed(2));root.setProperty("--c2",((1-RH2)*10).toFixed(2))}
-  function keep(){try{localStorage.setItem("layout3",JSON.stringify({r:R,h:RH2,b:BB}))}catch(e){}}
+  function keep(){try{localStorage.setItem(EMB?"layout3e":"layout3",JSON.stringify({r:R,h:RH2,b:BB}))}catch(e){}}
   function drag(h,move){
     h.addEventListener("pointerdown",function(e){
       e.preventDefault();h.setPointerCapture(e.pointerId);h.classList.add("drag");
@@ -1797,8 +1818,8 @@ function ui(){
   }
   drag(el("vsp"),function(ev){var b=main.getBoundingClientRect();R=Math.max(0.25,Math.min(0.8,(ev.clientX-b.left)/b.width));apply()});
   drag(el("rsz"),function(ev){var b=box.getBoundingClientRect();RH2=Math.max(0.15,Math.min(0.85,(ev.clientY-b.top)/b.height));apply()});
-  drag(el("vsp2"),function(ev){var b=el("main").querySelector(".grid").getBoundingClientRect(),mn=Math.min(0.45,300/b.width);BB=Math.max(mn,Math.min(1-mn,(ev.clientX-b.left)/b.width));apply()});
-  el("vsp").ondblclick=el("rsz").ondblclick=el("vsp2").ondblclick=function(){R=0.6;RH2=0.5;BB=0.5;apply();keep()};
+  drag(el("vsp2"),function(ev){var b=el("main").querySelector(".grid").getBoundingClientRect(),mn=Math.min(0.45,(EMB?200:300)/b.width);BB=Math.max(mn,Math.min(1-mn,(ev.clientX-b.left)/b.width));apply()});
+  el("vsp").ondblclick=el("rsz").ondblclick=el("vsp2").ondblclick=function(){R=EMB?0.66:0.6;RH2=0.5;BB=0.5;apply();keep()};
   apply();
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
@@ -2404,6 +2425,11 @@ const srv = http.createServer(async (req, res) => {
       else p = runTok(tokKeyOf(b), job); // по одному токену — по очереди, Up и Down параллельно
       try { jsonOut(res, await p); }
       catch (e) { console.log("[dom] реал: отказ:", (e as Error).message); jsonOut(res, { ok: false, err: (e as Error).message }); }
+      return;
+    }
+    if (url.pathname === "/dual") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(`<!doctype html><meta charset="utf-8"><title>BTC + ETH</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#0b1016}body{display:flex;flex-direction:row;gap:2px}iframe{border:0;flex:1 1 0;width:100%;height:100%;min-width:0;min-height:0}</style><iframe id="a"></iframe><iframe id="b"></iframe><script>var t=encodeURIComponent(new URLSearchParams(location.search).get("t")||"");try{document.body.style.flexDirection=localStorage.getItem("dualDir2")||"row"}catch(e){}a.src="/?embed=1&coin=BTC&t="+t;b.src="/?embed=2&coin=ETH&t="+t;[a,b].forEach(function(f){f.addEventListener("mouseenter",function(){f.contentWindow.focus()})})</script>`);
       return;
     }
     if (url.pathname === "/api/markets") {
