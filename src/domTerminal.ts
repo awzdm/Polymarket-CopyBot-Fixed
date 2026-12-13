@@ -612,6 +612,7 @@ setInterval(() => {
   for (const c of pxClients) {
     try {
       const s = clS(c.short);
+      if (c.res.writableNeedDrain) continue;
       const msg: any = {};
       let any = false;
       if (s.ver !== c.ver) {
@@ -627,7 +628,7 @@ setInterval(() => {
       if (any) c.res.write("data: " + JSON.stringify(msg) + "\n\n");
     } catch { pxClients.delete(c); }
   }
-}, 50);
+}, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
@@ -1520,8 +1521,9 @@ function draw(tok,dt){
   }
 }
 
-var lastT=performance.now();
+var lastT=performance.now(),FPS=60;
 function frame(now){
+  FPS+=(1000/Math.max(1,now-lastT)-FPS)*0.05;
   var dt=Math.min(120,Math.max(1,now-lastT));lastT=now;
   var nowS=Date.now()+skew;
   while(arr.length&&nowS-arr[0]>2000)arr.shift();
@@ -1624,10 +1626,12 @@ function connectBn(){
   if(bnPoll){clearInterval(bnPoll);bnPoll=null}
   ch.c=[];ch.px=null;ch.ok=false;ch.have=false;ch.wsAt=0;ch.tickAt=0;
   if(MOCKC){mockBin(gen);return}
-  var sym=coin+"USDT",hosts=["https://api.binance.com","https://data-api.binance.vision"];
+  var sym=coin+"USDT",hosts=["https://fapi.binance.com"];
+  // тусклая история на верхнем графике остаётся со спота: он ближе к Chainlink, чем фьючерс
+  ch.spot=[];fetch("https://data-api.binance.vision/api/v3/klines?symbol="+sym+"&interval=5m&limit=240").then(function(r){return r.json()}).then(function(rows){if(gen===bnGen)ch.spot=rows.map(function(r){return{t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}})}).catch(function(){});
   (function hist(i){
     if(i>=hosts.length||gen!==bnGen)return;
-    fetch(hosts[i]+"/api/v3/klines?symbol="+sym+"&interval=5m&limit=240").then(function(r){return r.json()}).then(function(rows){
+    fetch(hosts[i]+"/fapi/v1/klines?symbol="+sym+"&interval=5m&limit=240").then(function(r){return r.json()}).then(function(rows){
       if(gen!==bnGen)return;
       var h=rows.map(function(r){return{t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}});
       var lastT=h.length?h[h.length-1].t:0;
@@ -1636,12 +1640,14 @@ function connectBn(){
       if(!ch.px&&h.length)ch.px=h[h.length-1].c;
     }).catch(function(){hist(i+1)});
   })(0);
-  var wsHosts=["wss://stream.binance.com:9443/ws/","wss://data-stream.binance.vision/ws/"];
+  var wsHosts=["wss://fstream.binance.com/market/ws/"];
   function open(){
     if(gen!==bnGen)return;
     var w=new WebSocket(wsHosts[bnHostI%wsHosts.length]+sym.toLowerCase()+"@aggTrade");bnWS=w;
     w.onopen=function(){ch.ok=true};
-    w.onmessage=function(e){var d;try{d=JSON.parse(e.data)}catch(x){return}var p=+d.p;if(!(p>0))return;ch.wsAt=ch.tickAt=Date.now();ch.px=p;candleAdd(ch.c,d.T||Date.now(),p)};
+    w.onmessage=function(e){var d;try{d=JSON.parse(e.data)}catch(x){return}var p=+d.p;if(!(p>0))return;ch.wsAt=ch.tickAt=Date.now();
+      if(d.E){var off=ch.wsAt-d.E;if(ch.off===undefined||off<ch.off)ch.off=off;ch.lag=off-ch.off;if(ch.lag>1500&&ch.wsAt-(ch.re||0)>5000){ch.re=ch.wsAt;ch.off=undefined;ch.lag=0;connectBn();return}}
+      ch.px=p;candleAdd(ch.c,d.T||Date.now(),p)};
     w.onclose=function(){ch.ok=false;if(gen===bnGen){bnHostI++;setTimeout(open,1000)}};
     w.onerror=function(){try{w.close()}catch(x){}};
   }
@@ -1649,7 +1655,7 @@ function connectBn(){
   // запасной вариант: если WebSocket молчит — быстрый опрос цены
   bnPoll=setInterval(function(){
     if(gen!==bnGen||Date.now()-(ch.wsAt||0)<3000)return;
-    fetch(hosts[0]+"/api/v3/ticker/price?symbol="+sym).then(function(r){return r.json()}).then(function(j){
+    fetch(hosts[0]+"/fapi/v1/ticker/price?symbol="+sym).then(function(r){return r.json()}).then(function(j){
       if(gen!==bnGen)return;var p=+j.price;if(p>0){ch.px=p;ch.tickAt=Date.now();candleAdd(ch.c,Date.now(),p)}
     }).catch(function(){});
   },600);
@@ -1682,7 +1688,7 @@ function drawChart(kind,dt){
   if(kind==="cl"){
     // слева от первой живой свечи Chainlink — тусклая история Binance, чтобы график не был пустым
     cl0=arr.length?arr[0].t:1e18;
-    var bc=CH.bn.c,pc=[];for(i=0;i<bc.length;i++)if(bc[i].t<cl0)pc.push(bc[i]);
+    var bc=CH.bn.spot||CH.bn.c,pc=[];for(i=0;i<bc.length;i++)if(bc[i].t<cl0)pc.push(bc[i]);
     arr=pc.concat(arr);
   }
   if(!arr.length){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("ждём данные…",10,20);return}
@@ -1697,7 +1703,7 @@ function drawChart(kind,dt){
   if(tw){var tL=vis[0].t;for(i=0;i<tw.length;i++)if(tw[i][0]>=tL){if(tw[i][1]<lo)lo=tw[i][1];if(tw[i][1]>hi)hi=tw[i][1]}}
   if(ch.px){if(ch.px<lo)lo=ch.px;if(ch.px>hi)hi=ch.px}
   var pd=(hi-lo)*0.12||hi*0.0005;lo-=pd;hi+=pd;
-  if(ch.man){ch.y0=ch.my0;ch.y1=ch.my1;ch.have=true}else if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{var ez=1-Math.exp(-dt/140);ch.y0+=(lo-ch.y0)*ez;ch.y1+=(hi-ch.y1)*ez}
+  if(ch.man){ch.y0=ch.my0;ch.y1=ch.my1;ch.have=true}else if(!ch.have){ch.y0=lo;ch.y1=hi;ch.have=true}else{ch.y0=lo;ch.y1=hi}
   var y0=ch.y0,y1=ch.y1,yOf=function(p){return TP+(y1-p)/(y1-y0)*plotH};
   // сетка цен
   var step=niceStep((y1-y0)/5),gp=Math.ceil(y0/step)*step;
@@ -1791,13 +1797,14 @@ function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" 
 function chartUI(){
   var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
   el("clT").textContent="Chainlink "+coin;
-  el("bnT").textContent="Binance "+coin;
+  el("bnT").textContent="Binance "+coin+" фьюч";
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
   if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
   h+=(st&&st.ok)?'<span class="pos" title="'+esc(st.mode)+'">●</span>':'<span class="neg">● '+esc((st&&st.err)||"нет данных")+'</span>';
   el("clS").innerHTML=h;
   var bs="";
   if(b.px)bs='<b>'+fmtP(b.px,b.px)+'</b> ';
+  if(b.lag>200)bs+='<span class="neg">отстаёт '+Math.round(b.lag)+' мс</span> ';
   bs+=(b.ok&&now-b.wsAt<3000)?'<span class="pos">●</span>':'<span class="neg">● нет связи</span>';
   el("bnS").innerHTML=bs;
 }
@@ -1823,7 +1830,7 @@ function ui(){
   }
   var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="спред "+(v.ba-v.bb)+"¢ · "+(PING_C===null?"—":PING_C)+" мс"});
-  if(FEED)el("stat").textContent="задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
+  if(FEED)el("stat").textContent=Math.round(FPS)+" кадр/с · задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
   if(M&&el("tmr")){var sx=NAV?NAV.state:"live",ms=(sx==="future"?M.openMs:M.closeMs)-now,sc=Math.max(0,Math.round(ms/1000)),tm=el("tmr");
     tm.textContent=sx==="closed"?"резолв…":Math.floor(sc/60)+":"+pad(sc%60);
