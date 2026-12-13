@@ -797,6 +797,30 @@ body.embed #theme,body.embed .top>b.mut[title="версия файла"]{display
 body.embed .foot{height:84px}body.embed .foot .frow:first-child{flex-wrap:nowrap;overflow:hidden;gap:3px}body.embed .foot .frow:first-child .mut{display:none}
 body.embed #bHelp,body.embed .top .seg .mut{display:none}
 body.emb2 #fin{visibility:hidden}body.emb2 #bReal,body.emb2 #bal,body.emb2 #theme,body.emb2 #bDual,body.emb2 #bDir{display:none}
+/* чистый вид */
+:root{--bg:#090d13;--panel:#10161f;--line:#1c2533;--mut:#74829a}
+body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:8px}
+#bar{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;height:52px;flex:none;white-space:nowrap}
+#bar .btn,#menu .btn{border-radius:8px;background:transparent}#bar .btn:hover,#menu .btn:hover{border-color:var(--acc)}
+#bar .btn.on{background:var(--acc)}#bar .btn.realb.on{background:#e0314b}
+#coins,#wins{display:flex;gap:2px}#coins .btn:not(.on),#wins .btn:not(.on){border-color:transparent;color:var(--mut)}
+#kpi{flex:1;display:flex;justify-content:center;gap:32px;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+.kpi{display:flex;flex-direction:column;align-items:center;line-height:1.15;min-width:74px}
+.kpi small{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.08em}
+.kpi b{font-size:19px;font-variant-numeric:tabular-nums;color:inherit}#kFin b.pos{color:var(--pos)}#kFin b.neg,#tmr.neg{color:var(--neg)}
+#acts{display:flex;gap:4px}
+#menu{display:none;position:fixed;top:66px;right:8px;z-index:11;width:min(440px,94vw);max-height:80vh;overflow:auto;padding:10px;gap:6px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--acc);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+#menu.show{display:flex}#menu #stat,body.embed #menu #stat{display:block;order:98;height:auto;white-space:normal}
+#menu #fin,#menu #head{display:flex;flex-wrap:wrap!important;white-space:normal;width:100%;flex:none!important;margin:0;border:0;padding:0;order:99;visibility:visible;height:auto}
+#menu #fLbl,#menu .sp{display:none}
+.box{border-radius:12px}.box h3{font-weight:600}
+.foot .mut[id^=hint]{display:none}
+#realBar,body.real #realBar{display:none}
+body.embed #menu #bMode,body.embed #menu #bPal,body.embed #menu #bProf,body.embed #menu #bDens,body.embed #menu #bMinus,body.embed #menu #bPlus,body.embed #menu #bZm,body.embed #menu #bZp{display:inline-block}
+body.embed #menu .seg,body.embed #menu .seg:has(#bMinus),body.embed #menu .seg:has(#bZm){display:inline-flex}
+body.embed #menu #bHelp,body.embed #menu .seg .mut,body.embed #menu #theme{display:inline-block}
+body.embed #bar{gap:6px;padding:4px 6px}body.embed #kpi{gap:14px}body.embed #bar .btn{padding:3px 6px}
+body.emb2 #kFin,body.emb2 #kDep,body.emb2 #bReal{display:none}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -887,7 +911,7 @@ function ageTxt(ms){var s=Math.max(0,Math.round(ms/1000));return s<60?s+"с":Mat
 
 function drawBtns(){
   var c=el("coins");c.innerHTML="";COINS.forEach(function(x){c.appendChild(btn(x,x===coin,function(){coin=x;PIN="";save();drawBtns();connect();connectCl();connectBn()}))});
-  var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){win=x;PIN="";save();drawBtns();connect()}))});
+  var w=el("wins");w.innerHTML="";[5,15].forEach(function(x){w.appendChild(btn(x+"м",x===win,function(){allW(function(w){w.setWin(x)})}))});
   updBtns();
 }
 function updBtns(){
@@ -902,9 +926,12 @@ el("bDual").textContent=EMB?"1 монета":"BTC+ETH";el("bDir").style.display=
 el("bDual").onclick=function(){top.location.href=(EMB?"/":"/dual")+"?t="+encodeURIComponent(tk)};
 el("bDir").onclick=function(){var b=parent.document.body,d=b.style.flexDirection==="row"?"column":"row";b.style.flexDirection=d;try{localStorage.setItem("dualDir2",d)}catch(e){}};
 el("bHelp").onclick=function(){el("help").classList.toggle("show")};
-el("bPrev").onclick=function(){if(NAV&&NAV.prev){PIN=NAV.prev;connect()}};
-el("bNext").onclick=function(){if(NAV&&NAV.next){PIN=NAV.next;connect()}};
-el("bLive").onclick=function(){PIN="";connect()};
+function allW(f){f(window);if(EMB)try{for(var i=0;i<parent.frames.length;i++)if(parent.frames[i]!==window)f(parent.frames[i])}catch(e){}}
+function navWin(a){if(a==="live"){PIN="";connect()}else if(NAV&&NAV[a]){PIN=NAV[a];connect()}}
+function setWin(x){win=x;PIN="";save();drawBtns();connect()}
+el("bPrev").onclick=function(){allW(function(w){w.navWin("prev")})};
+el("bNext").onclick=function(){allW(function(w){w.navWin("next")})};
+el("bLive").onclick=function(){allW(function(w){w.navWin("live")})};
 function recenter(){auto=true;["Up","Down"].forEach(function(t){var v=V[t];if(v.have)v.tgt=(v.bb+v.ba)/2});updBtns()}
 el("theme").onclick=function(){document.documentElement.classList.toggle("light");applyPal();save();tapeDirty=true};
 el("bAuto").onclick=function(){if(auto){auto=false;updBtns()}else recenter()};
@@ -972,7 +999,7 @@ function applyLive(j){
       if(lastEv<0)lastEv=j.evMax;
       else{(j.events||[]).forEach(function(e){if(e.id>lastEv&&EMB!==2){toast(e.msg);beep(e.kind)}});lastEv=Math.max(lastEv,j.evMax)}
     }
-    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"деп $"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=realSince();
+    LIVE.on=!!j.on;LIVE.armed=!!j.armed;var bl=el("bal");if(bl)bl.textContent=(j.bal===null||j.bal===undefined)?"":"$"+Number(j.bal).toFixed(2);LIVE.maxUsd=j.maxUsd;LIVE.err=j.err||"";LIVE.real=realSince();
     if(j.pos){["Up","Down"].forEach(function(t){if(j.pos[t]&&Math.abs(j.pos[t].n)<0.01)j.pos[t]={n:0,avg:0,rlp:0}});LIVE.pos=j.pos}if(j.rl)LIVE.rl=j.rl;
     LIVE.orders=(j.orders||[]).map(function(o){return{id:o.id,tok:o.tok,side:o.side,q:o.q,sz:o.sz,rem:o.rem,ahead:0}}).concat(SENT);
     if(REAL&&!LIVE.armed&&!userOff&&!(Date.now()-Number(localStorage.getItem("offAt"))<5000)){toast("⚠ РЕАЛ выключился сам: сервер перезапускался или не слышал страницу. Включи кнопкой РЕАЛ снова.");beep("err")}
@@ -995,7 +1022,7 @@ function pollLive(){
 }
 function updReal(){
   var b=el("bReal");b.className="btn realb"+(REAL?" on":"");
-  b.textContent=!LIVE.on?"РЕАЛ: нет ключей":(REAL?"РЕАЛ: ВКЛ (макс $"+LIVE.maxUsd+"/ордер)":"РЕАЛ: выкл");
+  b.textContent=!LIVE.on?"нет ключей":(REAL?"● РЕАЛ":"РЕАЛ выкл");b.title="макс $"+LIVE.maxUsd+" на ордер";
   document.body.classList.toggle("real",REAL);
 }
 el("bReal").onclick=function(){
@@ -1219,7 +1246,7 @@ document.addEventListener("keydown",function(e){
   if(tg!=="INPUT"&&!e.ctrlKey&&!e.altKey&&!e.metaKey){var dg=/^(?:Digit|Numpad)([1-5])$/.exec(e.code||"");if(dg){setSize(PRE[Number(dg[1])-1]);toast("Объём: "+PAPER.size+" шт");return}}
   if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
   if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"],e.shiftKey);return}
-  if(e.code==="ShiftLeft"){if(!e.repeat)recenter();return}
+  if(e.code==="ShiftLeft"){if(!e.repeat)allW(function(w){w.recenter()});return}
   if(e.code==="KeyC"){cHeld=true;return}
   if(e.code==="KeyV"){vHeld=true;return}
 });
@@ -1713,10 +1740,10 @@ function drawChart(kind,dt){
   // легенда и «кто выигрывает сейчас»
   ctx.textAlign="left";var ly=12;
   if(kind==="cl"){
-    ctx.fillStyle="#f0c040";ctx.fillText("— TWAP 60с",8,ly);ctx.fillStyle="#ff9a2e";ctx.fillText("··· цена-цель (TWAP на старте окна)",92,ly);
-    if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText("сейчас: "+(up2?"UP":"DOWN")+"  "+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
+
+    if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText((up2?"UP ":"DOWN ")+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
   }
-  if(ch.man||ch.xo!==0||ch.slot!==CSLOT){ctx.textAlign="right";ctx.fillStyle="#ff9a2e";ctx.fillText("вручную · 2× клик = авто",plotW-8,12);ctx.textAlign="left"}
+
   // перекрестие
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
     var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
@@ -1763,17 +1790,15 @@ function drawChart(kind,dt){
 function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
 function chartUI(){
   var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
-  el("clT").textContent="Chainlink "+coin+"/USD · как считает Polymarket";
-  el("bnT").textContent="Binance "+coin+"USDT";
+  el("clT").textContent="Chainlink "+coin;
+  el("bnT").textContent="Binance "+coin;
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
-  if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">TWAP−PTB '+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
-  if(st&&st.ok)h+='<span class="pos">● '+esc(st.mode)+'</span> <span class="mut">тик '+(a.tickAt?ageMs(now-a.tickAt):'—')+(st.twReal?' · TWAP реальный':' · TWAP расчётный')+'</span>';
-  else h+='<span class="neg">● '+esc((st&&st.err)||'нет данных')+'</span>';
+  if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
+  h+=(st&&st.ok)?'<span class="pos" title="'+esc(st.mode)+'">●</span>':'<span class="neg">● '+esc((st&&st.err)||"нет данных")+'</span>';
   el("clS").innerHTML=h;
   var bs="";
-  if(b.px){bs='<b>'+fmtP(b.px,b.px)+'</b> ';if(a.px){var dl=a.px-b.px;bs+='<span class="mut">Chainlink−Binance '+(dl>=0?'+':'')+dl.toFixed(b.px>=100?2:4)+'</span> '}}
-  bs+=(b.ok&&now-b.wsAt<3000)?'<span class="pos">● WS</span>':'<span class="neg">● '+(now-b.tickAt<3000?'опрос':'нет связи')+'</span>';
-  bs+=' <span class="mut">тик '+(b.tickAt?ageMs(now-b.tickAt):'—')+'</span>';
+  if(b.px)bs='<b>'+fmtP(b.px,b.px)+'</b> ';
+  bs+=(b.ok&&now-b.wsAt<3000)?'<span class="pos">●</span>':'<span class="neg">● нет связи</span>';
   el("bnS").innerHTML=bs;
 }
 
@@ -1797,9 +1822,13 @@ function ui(){
     el("tape").innerHTML=th||'<div class="note">Сделок в этом окне пока нет'+((FEED&&!FEED.ws)?' (лента Polymarket не подключена)':'')+'</div>';
   }
   var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
-  ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="bid "+v.bb+" · ask "+v.ba+" · спред "+(v.ba-v.bb)+"¢"+pg});
+  ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="спред "+(v.ba-v.bb)+"¢ · "+(PING_C===null?"—":PING_C)+" мс"});
   if(FEED)el("stat").textContent="задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
+  if(M&&el("tmr")){var sx=NAV?NAV.state:"live",ms=(sx==="future"?M.openMs:M.closeMs)-now,sc=Math.max(0,Math.round(ms/1000)),tm=el("tmr");
+    tm.textContent=sx==="closed"?"резолв…":Math.floor(sc/60)+":"+pad(sc%60);
+    el("tmrL").textContent=sx==="future"?"до старта":(NAV&&NAV.pinned&&sx==="live"?"до конца (вручную)":"до конца");
+    tm.className=sx==="live"&&sc<=30?"neg":""}
 }
 
 // ───── раскладка как в Tiger: стаканы слева, графики справа друг над другом; границы двигаются мышкой ─────
@@ -1821,6 +1850,25 @@ function ui(){
   drag(el("vsp2"),function(ev){var b=el("main").querySelector(".grid").getBoundingClientRect(),mn=Math.min(0.45,(EMB?200:300)/b.width);BB=Math.max(mn,Math.min(1-mn,(ev.clientX-b.left)/b.width));apply()});
   el("vsp").ondblclick=el("rsz").ondblclick=el("vsp2").ondblclick=function(){R=EMB?0.66:0.6;RH2=0.5;BB=0.5;apply();keep()};
   apply();
+})();
+(function(){
+  var top=document.querySelector(".top"),mk=function(id,cls){var d=document.createElement("div");d.id=id;if(cls)d.className=cls;return d};
+  var bar=mk("bar"),mid=mk("kpi"),right=mk("acts"),menu=mk("menu");
+  top.parentNode.insertBefore(bar,top);document.body.appendChild(menu);bar.appendChild(mid);bar.appendChild(right); // сначала в документ, иначе el() не находит
+  var k1=mk("kFin","kpi"),k2=mk("kDep","kpi"),k3=mk("kTime","kpi");
+  k1.innerHTML="<small>финрез</small>";k1.appendChild(el("fTot"));
+  k2.innerHTML="<small>деп</small>";k2.appendChild(el("bal"));
+  k3.innerHTML='<small id="tmrL">до конца</small><b id="tmr">—</b>';
+  mid.appendChild(k1);mid.appendChild(k2);mid.appendChild(k3);
+  ["bPrev","bLive","bNext","bReal"].forEach(function(i){right.appendChild(el(i))});
+  var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
+  el("bPrev").textContent="◀";el("bNext").textContent="▶";
+  bar.appendChild(el("coins"));bar.appendChild(el("wins"));bar.appendChild(mid);bar.appendChild(right);
+  [].slice.call(top.children).forEach(function(n){if(!n.classList.contains("sp"))menu.appendChild(n)});
+  menu.appendChild(el("fin"));menu.appendChild(el("head"));
+  top.style.display="none";document.querySelector(".info").style.display="none";
+  gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
+  document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
