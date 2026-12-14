@@ -1192,7 +1192,7 @@ function paperSettle(S){
   if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
 }
 function chaseOn(){try{return localStorage.getItem("chase1")==="1"}catch(e){return false}}
-function chaseCap(){try{var c=localStorage.getItem("chaseCap1");return c===null?10:Number(c)||0}catch(e){return 10}}
+function chaseCap(){return 0} // без потолка: догоняем, пока не нальют
 function chaseBuy(tok,n){
   if(REAL){rpost("/api/order",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:"BUY",kind:"chase",n:n,cap:chaseCap()},function(r){toast(r.ok?r.msg:"⛔ "+r.err);if(!r.ok)beep("err");pollLive()});return}
   var S=PS(),v=V[tok];if(!S||!v.have)return;
@@ -1888,10 +1888,10 @@ function ui(){
   mid.appendChild(k1);mid.appendChild(k2);mid.appendChild(k3);
   ["bPrev","bLive","bNext","bReal"].forEach(function(i){right.appendChild(el(i))});
   var cl=document.createElement("label");cl.className="chase";cl.title="ЛКМ по аскам не бьёт по рынку, а ставит лимитку в спред и переставляет, пока не нальют";
-  cl.innerHTML='<input type="checkbox" id="chk"> в спред +<input type="number" id="chCap" min="0" max="99">¢';right.appendChild(cl);
-  var sync=function(){el("chk").checked=chaseOn();if(document.activeElement!==el("chCap"))el("chCap").value=chaseCap()};sync();window.addEventListener("storage",sync);
+  cl.innerHTML='<input type="checkbox" id="chk"> в спред';right.appendChild(cl);
+  var sync=function(){el("chk").checked=chaseOn();};sync();window.addEventListener("storage",sync);
   el("chk").onchange=function(){try{localStorage.setItem("chase1",this.checked?"1":"0")}catch(e){}this.blur()};
-  el("chCap").oninput=function(){try{localStorage.setItem("chaseCap1",this.value)}catch(e){}};
+  
   var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
   el("bPrev").textContent="◀";el("bNext").textContent="▶";
   bar.appendChild(el("coins"));bar.appendChild(el("wins"));bar.appendChild(mid);bar.appendChild(right);
