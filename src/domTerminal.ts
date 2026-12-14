@@ -27,8 +27,14 @@ import { discoverCryptoUpDownMarkets, type CryptoUpDownMarket, type TimeframeSpe
 const PORT = Number(process.env.PORT ?? 3000);
 const TOKEN = process.env.DOM_TOKEN ?? "";
 const MOCK = process.env.DOM_MOCK === "1";
-const CLOB_HOST = "https://clob.polymarket.com";
-const WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
+const PROD_CLOB = "https://clob.polymarket.com";
+// Прод уже на NEX по тем же адресам. Для песочницы задай NEX_CLOB_URL и NEX_WS_URL (без /ws/...).
+const CLOB_HOST = process.env.NEX_CLOB_URL ?? process.env.CLOB_HOST ?? PROD_CLOB;
+const IS_PROD = CLOB_HOST.replace(/\/+$/, "") === PROD_CLOB;
+const WS_BASE = (process.env.NEX_WS_URL ?? "wss://ws-subscriptions-clob.polymarket.com").replace(/\/+$/, "");
+const DATA_V2 = "https://data-api.polymarket.com/v2";
+const WS_URL = WS_BASE + "/ws/market";
+const USER_WS_URL = WS_BASE + "/ws/user";
 const BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"];
 const TFS: TimeframeSpec[] = [
   { suffixes: ["up-or-down-5m"], minutes: 5 },
@@ -116,7 +122,7 @@ async function refreshMarkets(): Promise<void> {
 // ───────────────────────── живой стакан ─────────────────────────
 // Цены храним в «милли» (0.523 → 523), чтобы не ловить ошибки float. Для браузера схлопываем в центы.
 type Lvl = [number, number];
-interface LiveBook { bids: Map<number, number>; asks: Map<number, number>; seeded: boolean; snap: boolean; ev: number; seedAt: number }
+interface LiveBook { bids: Map<number, number>; asks: Map<number, number>; seeded: boolean; snap: boolean; ev: number; seedAt: number; wsBook: boolean; resync: boolean; epoch: string; seq: number }
 let pmPing: number | null = MOCK ? 8 : null; // задержка до Polymarket, мс
 setInterval(() => {
   if (MOCK) return;
@@ -128,7 +134,7 @@ const seeding = new Set<string>();
 
 function getBook(tok: string): LiveBook {
   let b = books.get(tok);
-  if (!b) { b = { bids: new Map(), asks: new Map(), seeded: false, snap: false, ev: 0, seedAt: 0 }; books.set(tok, b); }
+  if (!b) { b = { bids: new Map(), asks: new Map(), seeded: false, snap: false, ev: 0, seedAt: 0, wsBook: false, resync: false, epoch: "", seq: 0 }; books.set(tok, b); }
   return b;
 }
 const mills = (p: number): number => Math.round(p * 1000);
@@ -151,6 +157,7 @@ async function seedBook(tok: string): Promise<void> {
     const r = await fetch(`${CLOB_HOST}/book?token_id=${tok}`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error("http " + r.status);
     const ob: any = await r.json();
+    if (lb.wsBook || lb.resync) { lb.seedAt = Date.now(); return; } // снимок из WebSocket главнее REST
     if (lb.snap && lb.ev !== ev0) { lb.seedAt = Date.now(); return; } // пока ждали, WebSocket принёс свежее — не затираем
     setSide(lb.bids, ob.bids);
     setSide(lb.asks, ob.asks);
@@ -166,7 +173,7 @@ function touchToken(tok: string): void {
   if (MOCK) return;
   const lb = getBook(tok);
   if (seeding.has(tok)) return;
-  if (!lb.seeded || Date.now() - lb.seedAt > 20_000) void seedBook(tok);
+  if (!lb.wsBook && !lb.resync && (!lb.seeded || Date.now() - lb.seedAt > 20_000)) void seedBook(tok);
 }
 
 /** Стакан для браузера: схлопнут в центы. Бид округляем вниз, аск вверх — чтобы они никогда не слипались от округления. */
@@ -182,7 +189,7 @@ function aggBook(tok: string): { b: Lvl[]; a: Lvl[] } | null {
     return [...o].map(([c, s]) => [c, Math.round(s)] as Lvl).sort((x, y) => (bid ? y[0] - x[0] : x[0] - y[0]));
   };
   const b = agg(lb.bids, true), a = agg(lb.asks, false);
-  if (b.length && a.length && b[0][0] >= a[0][0]) { lb.snap = false; lb.seedAt = 0; } // стакан «перекрещен» = пропустили дельту, пересобираем
+  if (b.length && a.length && b[0][0] >= a[0][0]) resyncBook(tok); // стакан «перекрещен» = пропустили дельту, пересобираем
   return { b, a };
 }
 
@@ -227,6 +234,55 @@ function watchBook(tok: string, ts: number): void {
   w.at = at; w.ts = ts; w.total = msgTotal;
 }
 
+/** Пропустили обновление: очищаем стакан и переподписываемся, ждём новый book. */
+function resyncBook(tok: string): void {
+  if (MOCK) return;
+  const lb = getBook(tok);
+  if (lb.resync) return;
+  lb.resync = true; lb.wsBook = false; lb.seeded = false; lb.snap = false;
+  lb.epoch = ""; lb.seq = 0;
+  lb.bids.clear(); lb.asks.clear(); lb.ev++;
+  const sock = ws;
+  if (!sock || sock.readyState !== 1) return;
+  console.log("[dom] пересинхронизация стакана " + tok.slice(0, 8));
+  sock.send(JSON.stringify({ operation: "unsubscribe", assets_ids: [tok] }));
+  sock.send(JSON.stringify({ operation: "subscribe", assets_ids: [tok] }));
+  setTimeout(() => { if (ws === sock && books.get(tok) === lb && lb.resync) sock.terminate(); }, 3000); // book не пришёл: переподключаемся
+}
+
+function applyBook(ev: any): boolean {
+  const lb = getBook(String(ev.asset_id));
+  const epoch = String(ev.epoch ?? ""), seq = epoch ? Number(ev.seq) : 0;
+  if (lb.wsBook && epoch && lb.epoch === epoch && seq < lb.seq) return false; // старый снимок
+  setSide(lb.bids, ev.bids);
+  setSide(lb.asks, ev.asks);
+  lb.epoch = epoch; lb.seq = seq;
+  lb.wsBook = true; lb.resync = false; lb.seeded = true; lb.snap = true; lb.seedAt = Date.now(); lb.ev++;
+  return true;
+}
+
+function applyChange(c: any): boolean {
+  const lb = getBook(String(c.asset_id));
+  if (!lb.wsBook || lb.resync) return false;
+  const epoch = String(c.epoch ?? ""), seq = Number(c.seq);
+  if (!epoch) {
+    if (lb.epoch) { resyncBook(String(c.asset_id)); return false; }
+  } else {
+    if (lb.epoch) {
+      if (epoch !== lb.epoch) { resyncBook(String(c.asset_id)); return false; }
+      if (seq <= lb.seq) return false; // дубль
+      if (seq > lb.seq + 1) { resyncBook(String(c.asset_id)); return false; }
+    }
+    lb.epoch = epoch; lb.seq = seq;
+  }
+  const px = Number(c.price), sz = Number(c.size);
+  if (!(px > 0 && px < 1) || !Number.isFinite(sz)) return false;
+  const side = String(c.side).toUpperCase() === "BUY" ? lb.bids : lb.asks;
+  if (sz > 0) side.set(mills(px), sz); else side.delete(mills(px));
+  lb.ev++;
+  return true;
+}
+
 function handleWsMessage(raw: string): void {
   if (raw === "PONG") return;
   msgN++; msgTotal++;
@@ -237,26 +293,12 @@ function handleWsMessage(raw: string): void {
   for (const ev of arr) {
     const et = ev?.event_type;
     if (et === "book" && ev.asset_id) {
-      const lb = getBook(String(ev.asset_id));
-      setSide(lb.bids, ev.bids);
-      setSide(lb.asks, ev.asks);
-      lb.seeded = true; lb.snap = true; lb.seedAt = Date.now(); lb.ev++;
-      watchBook(String(ev.asset_id), Number(ev.timestamp));
+      if (applyBook(ev)) watchBook(String(ev.asset_id), Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "price_change") {
-      // новый формат: price_changes[{asset_id,price,size,side}], старый: asset_id + changes[{price,size,side}]
-      const list: any[] = Array.isArray(ev.price_changes) ? ev.price_changes : Array.isArray(ev.changes) ? ev.changes.map((c: any) => ({ ...c, asset_id: ev.asset_id })) : [];
+      const list: any[] = Array.isArray(ev.price_changes) ? ev.price_changes : [];
       const touched = new Set<string>();
-      for (const c of list) {
-        if (!c?.asset_id) continue;
-        const px = Number(c.price), sz = Number(c.size);
-        if (!(px > 0 && px < 1) || !Number.isFinite(sz)) continue;
-        const lb = getBook(String(c.asset_id));
-        const side = String(c.side).toUpperCase() === "BUY" ? lb.bids : lb.asks;
-        if (sz > 0) side.set(mills(px), sz); else side.delete(mills(px));
-        lb.ev++;
-        touched.add(String(c.asset_id));
-      }
+      for (const c of list) if (c?.asset_id && applyChange(c)) touched.add(String(c.asset_id));
       for (const id of touched) watchBook(id, Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "last_trade_price") {
@@ -295,6 +337,7 @@ function connectWs(): void {
   const toks = [...new Set([...need, ...extra])];
   for (const id of subbed) if (!toks.includes(id)) books.delete(id);
   subbed = new Set(toks); wsSince = now;
+  books.clear(); // новое подключение: стаканы и курсоры заново
   watches.clear(); // после переподключения паузы считаем заново
   try { ws?.removeAllListeners(); ws?.close(); } catch { /* */ }
   if (wsPing) clearInterval(wsPing);
@@ -2050,12 +2093,17 @@ function replay(rows: any[], done: Map<string, number>) {
 }
 let actBusy = false;
 async function syncActivity(): Promise<void> {
-  if (!clobSvc || MOCK || !FUNDER_ADDR || actBusy) return;
+  if (!clobSvc || MOCK || !IS_PROD || !FUNDER_ADDR || actBusy) return;
   actBusy = true;
   try {
-    const r = await fetch(`https://data-api.polymarket.com/activity?user=${FUNDER_ADDR}&limit=500&type=TRADE,REDEEM`, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return;
-    const x = replay((await r.json()) as any[], resolved);
+    const r = await fetch(DATA_V2 + "/activity?user=" + FUNDER_ADDR + "&type=TRADE,REDEEM&limit=500", { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) { console.log("[dom] activity v2: http " + r.status); return; }
+    const body: any = await r.json();
+    const rows = (body.data ?? []).map((a: any) => ({
+      type: a.type, side: a.side, size: a.size, usdcSize: a.usdc_size, asset: a.token_id ?? "",
+      conditionId: a.condition_id, eventSlug: a.event_slug, slug: a.slug, timestamp: a.timestamp,
+    }));
+    const x = replay(rows, resolved);
     lHist.length = 0; lHist.push(...x.hist);
     lRl.clear(); for (const [k, v] of x.rl) lRl.set(k, v);
     for (const [id, h] of x.held) {
@@ -2159,7 +2207,7 @@ function fakeClob(): any {
 }
 function connectUser(): void {
   const c = clobSvc.getApiCreds();
-  const sock = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/user");
+  const sock = new WebSocket(USER_WS_URL);
   let ping: NodeJS.Timeout | null = null;
   sock.on("open", () => {
     sock.send(JSON.stringify({ type: "user", auth: { apiKey: c.key, secret: c.secret, passphrase: c.passphrase } }));
@@ -2200,7 +2248,7 @@ async function initLive(): Promise<void> {
     sideEnum = cc.Side;
     const k = process.env.CLOB_API_KEY, sc = process.env.CLOB_API_SECRET, ps = process.env.CLOB_API_PASSPHRASE;
     clobSvc = await ClobService.init({
-      host: process.env.CLOB_HOST ?? CLOB_HOST,
+      host: CLOB_HOST,
       rpcUrl: process.env.RPC_URL,
       chainId: Number(process.env.CHAIN_ID ?? "137"),
       privateKey: process.env.PRIVATE_KEY!,
@@ -2243,11 +2291,24 @@ async function syncBal(): Promise<void> {
 }
 setInterval(() => { void syncBal(); }, 5000);
 async function syncPositions(): Promise<void> {
-  if (!clobSvc || MOCK || !FUNDER_ADDR) return;
+  if (!clobSvc || MOCK || !IS_PROD || !FUNDER_ADDR) return;
   try {
-    const r = await fetch(`https://data-api.polymarket.com/positions?user=${FUNDER_ADDR}&sizeThreshold=0.01&limit=300`, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return;
-    const arr: any[] = await r.json();
+    const arr: any[] = [];
+    let cursor = "";
+    for (let page = 0; page < 10; page++) {
+      const u = DATA_V2 + "/positions?user=" + FUNDER_ADDR +
+        (cursor ? "&cursor=" + encodeURIComponent(cursor) : "&status=OPEN&filter_type=TOKENS&filter_amount=0.01&limit=500");
+      const r = await fetch(u, { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) { console.log("[dom] positions v2: http " + r.status); return; }
+      const body: any = await r.json();
+      for (const p of body.data ?? []) arr.push({
+        asset: p.token_id, size: p.current_size, avgPrice: p.avg_price,
+        curPrice: p.current_price, currentValue: p.current_value, redeemable: p.redeemable,
+      });
+      cursor = body.pagination?.next_cursor ?? "";
+      if (!cursor) break;
+    }
+    if (cursor) return; // список неполный: позиции не трогаем
     const known = new Set<string>();
     for (const m of mktAll.values()) { known.add(m.m.upTokenId); known.add(m.m.downTokenId); }
     const seen = new Set<string>();
