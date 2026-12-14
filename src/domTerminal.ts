@@ -157,7 +157,6 @@ async function seedBook(tok: string): Promise<void> {
     const r = await fetch(`${CLOB_HOST}/book?token_id=${tok}`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error("http " + r.status);
     const ob: any = await r.json();
-    if (lb.wsBook || lb.resync) { lb.seedAt = Date.now(); return; } // снимок из WebSocket главнее REST
     if (lb.snap && lb.ev !== ev0) { lb.seedAt = Date.now(); return; } // пока ждали, WebSocket принёс свежее — не затираем
     setSide(lb.bids, ob.bids);
     setSide(lb.asks, ob.asks);
@@ -173,7 +172,7 @@ function touchToken(tok: string): void {
   if (MOCK) return;
   const lb = getBook(tok);
   if (seeding.has(tok)) return;
-  if (!lb.wsBook && !lb.resync && (!lb.seeded || Date.now() - lb.seedAt > 20_000)) void seedBook(tok);
+  if (!lb.seeded || Date.now() - lb.seedAt > 20_000) void seedBook(tok);
 }
 
 /** Стакан для браузера: схлопнут в центы. Бид округляем вниз, аск вверх — чтобы они никогда не слипались от округления. */
@@ -189,7 +188,7 @@ function aggBook(tok: string): { b: Lvl[]; a: Lvl[] } | null {
     return [...o].map(([c, s]) => [c, Math.round(s)] as Lvl).sort((x, y) => (bid ? y[0] - x[0] : x[0] - y[0]));
   };
   const b = agg(lb.bids, true), a = agg(lb.asks, false);
-  if (b.length && a.length && b[0][0] >= a[0][0]) resyncBook(tok); // стакан «перекрещен» = пропустили дельту, пересобираем
+  if (b.length && a.length && b[0][0] >= a[0][0]) { resyncN++; lb.snap = false; lb.seedAt = 0; } // стакан «перекрещен» = пропустили дельту, пересобираем
   return { b, a };
 }
 
@@ -235,50 +234,19 @@ function watchBook(tok: string, ts: number): void {
 }
 
 let resyncN = 0; // сколько раз стакан сбрасывали (для лога в браузере)
-/** Пропустили обновление: очищаем стакан и переподписываемся, ждём новый book. */
-function resyncBook(tok: string): void {
-  if (MOCK) return;
-  const lb = getBook(tok);
-  if (lb.resync) return;
-  resyncN++;
-  lb.resync = true; lb.wsBook = false; lb.seeded = false; lb.snap = false;
-  lb.epoch = ""; lb.seq = 0;
-  lb.bids.clear(); lb.asks.clear(); lb.ev++;
-  const sock = ws;
-  if (!sock || sock.readyState !== 1) return;
-  console.log("[dom] пересинхронизация стакана " + tok.slice(0, 8));
-  sock.send(JSON.stringify({ operation: "unsubscribe", assets_ids: [tok] }));
-  sock.send(JSON.stringify({ operation: "subscribe", assets_ids: [tok] }));
-  setTimeout(() => { if (ws === sock && books.get(tok) === lb && lb.resync) sock.terminate(); }, 3000); // book не пришёл: переподключаемся
-}
-
+// Применяем ВСЁ, что пришло, по порядку прихода. Отсев по номерам (seq) убран: из-за него стакан застревал при живой ленте.
 function applyBook(ev: any): boolean {
   const lb = getBook(String(ev.asset_id));
-  const epoch = String(ev.epoch ?? ""), seq = epoch ? Number(ev.seq) : 0;
-  if (lb.wsBook && epoch && lb.epoch === epoch && seq < lb.seq) return false; // старый снимок
   setSide(lb.bids, ev.bids);
   setSide(lb.asks, ev.asks);
-  lb.epoch = epoch; lb.seq = seq;
-  lb.wsBook = true; lb.resync = false; lb.seeded = true; lb.snap = true; lb.seedAt = Date.now(); lb.ev++;
+  lb.seeded = true; lb.snap = true; lb.seedAt = Date.now(); lb.ev++;
   return true;
 }
 
 function applyChange(c: any): boolean {
-  const lb = getBook(String(c.asset_id));
-  if (!lb.wsBook || lb.resync) return false;
-  const epoch = String(c.epoch ?? ""), seq = Number(c.seq);
-  if (!epoch) {
-    if (lb.epoch) { resyncBook(String(c.asset_id)); return false; }
-  } else {
-    if (lb.epoch) {
-      if (epoch !== lb.epoch) { resyncBook(String(c.asset_id)); return false; }
-      if (seq <= lb.seq) return false; // дубль
-      if (seq > lb.seq + 1) { resyncBook(String(c.asset_id)); return false; }
-    }
-    lb.epoch = epoch; lb.seq = seq;
-  }
   const px = Number(c.price), sz = Number(c.size);
   if (!(px > 0 && px < 1) || !Number.isFinite(sz)) return false;
+  const lb = getBook(String(c.asset_id));
   const side = String(c.side).toUpperCase() === "BUY" ? lb.bids : lb.asks;
   if (sz > 0) side.set(mills(px), sz); else side.delete(mills(px));
   lb.ev++;
@@ -1480,26 +1448,21 @@ function directNeed(ids){
   w.onopen=function(){w.send(JSON.stringify({type:"market",assets_ids:ids}));DB.ping=setInterval(function(){try{w.send("PING")}catch(e){}},10000)};
   w.onmessage=function(e){if(e.data!=="PONG")try{directMsg(JSON.parse(e.data))}catch(x){}};
 }
-function directResync(){DB.resync++;if(DB.resync<=20)logLine("прямой стакан: пропущено обновление, переподключаюсь | "+coin);directStop()}
 function directMsg(j){
   var arr=Array.isArray(j)?j:[j],i,n,ev,id,touched=false,ts=0;
   for(i=0;i<arr.length;i++){
     ev=arr[i];
     if(ev.event_type==="book"&&DB.ids.indexOf(ev.asset_id)>=0){
-      id=ev.asset_id;var c0=DB.cur[id];
-      if(c0&&ev.epoch&&c0[0]===ev.epoch&&ev.seq<c0[1])continue; // старый снимок поверх свежего не кладём
+      id=ev.asset_id;
       var nb={b:{},a:{}};
       (ev.bids||[]).forEach(function(o){if(+o.size>0)nb.b[Math.round(o.price*1000)]=+o.size});
       (ev.asks||[]).forEach(function(o){if(+o.size>0)nb.a[Math.round(o.price*1000)]=+o.size});
-      DB.bk[id]=nb;DB.cur[id]=[ev.epoch||"",ev.seq||0];
+      DB.bk[id]=nb;
       if(id===DB.ids[0]){touched=true;ts=+ev.timestamp}else DB.at=Date.now();
     }else if(ev.event_type==="price_change"){
       var list=ev.price_changes||[];
       for(n=0;n<list.length;n++){
         var c=list[n];id=c.asset_id;var bk=DB.bk[id];if(!bk)continue;
-        if(c.epoch){var cu=DB.cur[id];
-          if(cu[0]){if(cu[0]!==c.epoch)return directResync();if(c.seq<=cu[1])continue;if(c.seq>cu[1]+1)return directResync()}
-          DB.cur[id]=[c.epoch,c.seq]}
         var side=String(c.side).toUpperCase()==="BUY"?bk.b:bk.a,px=Math.round(c.price*1000);
         if(+c.size>0)side[px]=+c.size;else delete side[px];
         if(id===DB.ids[0]){touched=true;ts=+ev.timestamp}else DB.at=Date.now();
@@ -1507,6 +1470,9 @@ function directMsg(j){
     }
   }
   if(!touched)return;
+  // бид не может быть выше аска: если так вышло, берём стакан заново
+  var x=DB.bk[DB.ids[0]],bids=Object.keys(x.b).map(Number),asks=Object.keys(x.a).map(Number);
+  if(bids.length&&asks.length&&Math.max.apply(null,bids)>=Math.min.apply(null,asks)){logLine("прямой стакан перекрещен, переподключаюсь | "+coin);directStop();return}
   var t=Date.now();
   if(DB.prev&&t-DB.prev>=250&&t-DB.opened>3000&&document.visibilityState==="visible")
     logLine("◻ прямой стакан стоял "+(t-DB.prev)+" мс | "+coin+" | по часам биржи "+(ts&&DB.prevTs?ts-DB.prevTs:"?")+" мс");
@@ -2159,7 +2125,7 @@ function ui(){
   gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
   document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
-logLine("— открыта версия v19"+(EMB?" (половина "+coin+")":""));
+logLine("— открыта версия v20"+(EMB?" (половина "+coin+")":""));
 function updDirect(){var b=el("bDirect");b.textContent="прямой стакан: "+(DB.on?"вкл":"выкл");b.className="btn"+(DB.on?" on":"")}
 el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1",DB.on?"1":"0")}catch(e){}updDirect();connect()};updDirect();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
