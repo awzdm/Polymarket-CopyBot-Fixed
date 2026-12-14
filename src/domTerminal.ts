@@ -204,9 +204,32 @@ function pushTrade(tr: { t?: number; px: number; sz: number; side: "BUY" | "SELL
   if (a.length > TRADE_CAP) a.splice(0, a.length - TRADE_CAP);
 }
 
+// ───── замер пауз по каждому стакану (только диагностика, на торговлю и отрисовку не влияет) ─────
+const STALL_MS = 250;
+interface Stall { id: number; ms: number; exMs: number | null; other: number; srv: number }
+interface Watch { at: number; ts: number; total: number; list: Stall[] }
+const watches = new Map<string, Watch>();
+let stallSeq = 0, msgTotal = 0;
+/** at — когда пришло обновление стакана, ts — время этого обновления по часам биржи. */
+function watchBook(tok: string, ts: number): void {
+  const at = Date.now();
+  let w = watches.get(tok);
+  if (!w) { w = { at: 0, ts: 0, total: 0, list: [] }; watches.set(tok, w); }
+  if (w.at && at - w.at >= STALL_MS && at - wsSince > 3000) {
+    w.list.push({
+      id: ++stallSeq, ms: at - w.at,
+      exMs: ts > 1e11 && w.ts > 1e11 ? ts - w.ts : null, // сколько прошло между двумя сообщениями по часам биржи
+      other: Math.max(0, msgTotal - w.total - 1),        // сколько сообщений по другим стаканам пришло за паузу
+      srv: Math.max(loopLag, loopMax),                   // не тормозил ли сам сервер
+    });
+    if (w.list.length > 10) w.list.shift();
+  }
+  w.at = at; w.ts = ts; w.total = msgTotal;
+}
+
 function handleWsMessage(raw: string): void {
   if (raw === "PONG") return;
-  msgN++;
+  msgN++; msgTotal++;
   { const t = Date.now(); if (lastRaw && t - lastRaw > 500 && t - wsSince > 3000) pmGap = { at: t, ms: t - lastRaw }; lastRaw = t; }
   let j: any;
   try { j = JSON.parse(raw); } catch { return; }
@@ -218,10 +241,12 @@ function handleWsMessage(raw: string): void {
       setSide(lb.bids, ev.bids);
       setSide(lb.asks, ev.asks);
       lb.seeded = true; lb.snap = true; lb.seedAt = Date.now(); lb.ev++;
+      watchBook(String(ev.asset_id), Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "price_change") {
       // новый формат: price_changes[{asset_id,price,size,side}], старый: asset_id + changes[{price,size,side}]
       const list: any[] = Array.isArray(ev.price_changes) ? ev.price_changes : Array.isArray(ev.changes) ? ev.changes.map((c: any) => ({ ...c, asset_id: ev.asset_id })) : [];
+      const touched = new Set<string>();
       for (const c of list) {
         if (!c?.asset_id) continue;
         const px = Number(c.price), sz = Number(c.size);
@@ -230,7 +255,9 @@ function handleWsMessage(raw: string): void {
         const side = String(c.side).toUpperCase() === "BUY" ? lb.bids : lb.asks;
         if (sz > 0) side.set(mills(px), sz); else side.delete(mills(px));
         lb.ev++;
+        touched.add(String(c.asset_id));
       }
+      for (const id of touched) watchBook(id, Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "last_trade_price") {
       const px = Number(ev.price), sz = Number(ev.size);
@@ -268,6 +295,7 @@ function connectWs(): void {
   const toks = [...new Set([...need, ...extra])];
   for (const id of subbed) if (!toks.includes(id)) books.delete(id);
   subbed = new Set(toks); wsSince = now;
+  watches.clear(); // после переподключения паузы считаем заново
   try { ws?.removeAllListeners(); ws?.close(); } catch { /* */ }
   if (wsPing) clearInterval(wsPing);
   wsOpen = false;
@@ -655,7 +683,7 @@ setInterval(() => {
 }, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
-interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number }
+interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number }
 
 function profile(tok: string, openMs: number): Array<[number, number, number]> {
   const m = new Map<number, [number, number]>();
@@ -699,7 +727,7 @@ function streamTick(st: Stream): void {
     return;
   }
   const reset = st.slug !== mk.m.eventSlug;
-  if (reset) { st.slug = mk.m.eventSlug; st.lastSeq = 0; st.sig = ""; st.tick = 0; }
+  if (reset) { st.slug = mk.m.eventSlug; st.lastSeq = 0; st.sig = ""; st.tick = 0; st.stall = stallSeq; }
   const up = mk.m.upTokenId, dn = mk.m.downTokenId;
   touchToken(up); touchToken(dn);
   kickBinance(mk);
@@ -713,6 +741,9 @@ function streamTick(st: Stream): void {
   };
   if (reset) msg.reset = true;
   if (st.sk) { msg.sk = st.sk; st.sk = 0; }
+  // паузы именно этого стакана (Down зеркален Up, поэтому хватает одного)
+  const stalls = watches.get(up)?.list.filter((x) => x.id > (st.stall ?? 0));
+  if (stalls?.length) { msg.stalls = stalls; st.stall = stalls[stalls.length - 1].id; }
 
   const bu = aggBook(up), bd = aggBook(dn);
   const sig = JSON.stringify([bu, bd]);
@@ -1091,7 +1122,7 @@ el("bLog").onclick=function(){
   if(navigator.clipboard)navigator.clipboard.writeText(txt).then(function(){toast("Скопировано строк: "+OLOG.length)}).catch(fallback);else fallback();
 };
 function toast(msg){
-  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(5,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
+  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(5,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>400)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
   var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},String(msg).indexOf("⏱")>=0?12000:2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
@@ -1370,7 +1401,7 @@ function merge(tok,d){
 }
 // ───── ловим зависания: кто виноват ─────
 var lastArr=0,lastSrv=0,stallAt=0,stallMs=0,FRZ=0,gapSeen=0;
-function logLine(t){OLOG.push(new Date().toISOString().slice(5,23)+" "+t);if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
+function logLine(t){OLOG.push(new Date().toISOString().slice(5,23)+" "+t);if(OLOG.length>400)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
 function freeze(m){
   var g=m.feed&&m.feed.gap;
   if(g&&g.at&&g.at!==gapSeen){if(gapSeen&&document.visibilityState==="visible"){FRZ++;logLine("⏸ фриз "+g.ms+" мс: БИРЖА не слала данные серверу | "+coin)}gapSeen=g.at}else if(!gapSeen)gapSeen=1;
@@ -1380,7 +1411,14 @@ function freeze(m){
   var who=a-stallAt<1500?"БРАУЗЕР/КОМП (кадр завис на "+Math.round(stallMs)+" мс)":(gs>300&&!m.sk?"СЕРВЕР (сам молчал "+Math.round(gs)+" мс)":"СЕТЬ между тобой и сервером");
   FRZ++;
   OLOG.push(new Date().toISOString().slice(5,23)+" ⏸ фриз "+Math.round(gc)+" мс: "+who+" | "+coin+" | Binance напрямую молчал "+Math.round(Date.now()-(CH.bn.wsAt||0))+" мс | сервер тупит "+(m.feed?m.feed.lag:"?")+" | пропусков "+(m.sk||0));
-  if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
+  if(OLOG.length>400)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
+}
+function logStalls(m){
+  if(!m.stalls||document.visibilityState!=="visible")return;
+  m.stalls.forEach(function(x){
+    var why=x.srv>=x.ms/2?"тормозил сам сервер":(x.exMs===null?"нет времени биржи":(x.exMs<x.ms/2?"сообщения ЗАСТРЯЛИ (по часам биржи прошло мало)":"биржа НЕ ВЫПУСКАЛА обновлений"));
+    logLine("◼ стакан стоял "+x.ms+" мс: "+why+" | "+coin+" | по часам биржи "+(x.exMs===null?"?":x.exMs)+" мс | по другим стаканам за это время "+x.other+" сообщ | сервер тупит "+x.srv);
+  });
 }
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
@@ -1394,7 +1432,7 @@ function onMsg(m){
     if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
   }
   if(m.reset){clearAll();RAW={}}
-  freeze(m);
+  freeze(m);logStalls(m);
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
   if(m.du)setBook("Up",merge("Up",m.du));
   if(m.dd)setBook("Down",merge("Down",m.dd));
@@ -1960,7 +1998,7 @@ function ui(){
   gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
   document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
-logLine("— открыта версия v17"+(EMB?" (половина "+coin+")":""));
+logLine("— открыта версия v18"+(EMB?" (половина "+coin+")":""));
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
