@@ -191,7 +191,6 @@ interface Trade { seq: number; t: number; px: number; sz: number; side: "BUY" | 
 const trades = new Map<string, Trade[]>();
 let seqCounter = 0;
 let ws: WebSocket | null = null;
-let wsTokens = "";
 let wsOpen = false;
 let wsLastEvent = 0;
 let wsTimer: NodeJS.Timeout | null = null;
@@ -207,6 +206,7 @@ function pushTrade(tr: { t?: number; px: number; sz: number; side: "BUY" | "SELL
 
 function handleWsMessage(raw: string): void {
   if (raw === "PONG") return;
+  msgN++;
   let j: any;
   try { j = JSON.parse(raw); } catch { return; }
   const arr = Array.isArray(j) ? j : [j];
@@ -245,14 +245,28 @@ function handleWsMessage(raw: string): void {
   kick();
 }
 
+const viewed = new Map<string, number>(); // slug → когда последний раз показывали
+let subbed = new Set<string>(), wsSince = 0, msgN = 0, msgRate = 0, loopLag = 0, loopMax = 0, loopAt = Date.now();
 function connectWs(): void {
   if (MOCK) return;
-  const toks: string[] = [];
-  for (const mk of mktAll.values()) toks.push(mk.m.upTokenId, mk.m.downTokenId);
-  toks.sort();
-  const sig = toks.join(",");
-  if (toks.length === 0 || sig === wsTokens) return;
-  wsTokens = sig;
+  const now = Date.now(), need = new Set<string>(), extra = new Set<string>();
+  const add = (set: Set<string>, m?: Mkt): void => { if (m) { set.add(m.m.upTokenId); set.add(m.m.downTokenId); } };
+  for (const [slug, t] of viewed) {
+    const mk = mktAll.get(slug);
+    if (!mk || now - t > 30_000) { viewed.delete(slug); continue; }
+    add(need, mk);
+    const L = mktLists.get(mk.key) ?? [], k = L.findIndex((m) => m.m.eventSlug === slug);
+    for (const m of L.slice(k + 1, k + 3)) add(extra, m);
+  }
+  for (const o of lOrders) need.add(o.tokenId);
+  for (const id of lTrig.keys()) need.add(id);
+  for (const o of lPend) need.add(o.tokenId);
+  for (const id of chases.keys()) need.add(id);
+  if (need.size === 0) return;
+  if (ws && ws.readyState <= 1 && [...need].every((t) => subbed.has(t))) return;
+  const toks = [...new Set([...need, ...extra])];
+  for (const id of subbed) if (!toks.includes(id)) books.delete(id);
+  subbed = new Set(toks); wsSince = now;
   try { ws?.removeAllListeners(); ws?.close(); } catch { /* */ }
   if (wsPing) clearInterval(wsPing);
   wsOpen = false;
@@ -269,7 +283,7 @@ function connectWs(): void {
     wsOpen = false;
     if (wsPing) clearInterval(wsPing);
     if (ws !== sock) return; // уже заменён новым подключением
-    wsTokens = ""; // заставит connectWs переподключиться
+    subbed.clear(); // заставит connectWs переподключиться
     if (wsTimer) clearTimeout(wsTimer);
     wsTimer = setTimeout(connectWs, 2000);
   };
@@ -277,6 +291,13 @@ function connectWs(): void {
   sock.on("error", () => { try { sock.close(); } catch { /* */ } });
 }
 
+setInterval(connectWs, 500);
+setInterval(() => {
+  const now = Date.now();
+  if (!MOCK && ws && wsOpen && now - Math.max(wsLastEvent, wsSince) > 4000) { console.log("[dom] поток стакана замолчал — переподключаюсь"); try { ws.terminate(); } catch { /* */ } }
+}, 1000);
+setInterval(() => { const now = Date.now(); loopMax = Math.max(loopMax, now - loopAt - 100); loopAt = now; }, 100);
+setInterval(() => { msgRate = msgN; msgN = 0; loopLag = loopMax; loopMax = 0; }, 1000);
 function prune(): void {
   const live = new Set<string>();
   for (const mk of mktAll.values()) { live.add(mk.m.upTokenId); live.add(mk.m.downTokenId); }
@@ -633,7 +654,7 @@ setInterval(() => {
 }, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
-interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse }
+interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number }
 
 function profile(tok: string, openMs: number): Array<[number, number, number]> {
   const m = new Map<number, [number, number]>();
@@ -666,6 +687,8 @@ function streamTick(st: Stream): void {
   const mk = pk.mk;
   if (mk) { if (!warmSeen.has(mk.m.eventSlug) && clobSvc && !MOCK) void Promise.resolve(clobSvc.warmMeta?.([mk.m.upTokenId, mk.m.downTokenId])).catch(() => undefined); warmSeen.set(mk.m.eventSlug, Date.now()); lastLivePoll = Date.now(); }
   const nx = pk.nav?.next ? mktAll.get(pk.nav.next) : undefined;
+  if (mk) viewed.set(mk.m.eventSlug, Date.now());
+  if (nx) viewed.set(nx.m.eventSlug, Date.now());
   if (nx && clobSvc && !MOCK && !warmSeen.has(nx.m.eventSlug)) { warmSeen.set(nx.m.eventSlug, Date.now()); void Promise.resolve(clobSvc.warmMeta?.([nx.m.upTokenId, nx.m.downTokenId])).catch(() => undefined); }
   if (!mk) {
     if (Date.now() - st.lastErr > 1000) {
@@ -683,18 +706,28 @@ function streamTick(st: Stream): void {
   const bs = binSnap.get(mk.key);
   const msg: any = {
     now: Date.now(), slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
-    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing },
+    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag },
     nav: pk.nav,
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
   };
   if (reset) msg.reset = true;
+  if (st.sk) { msg.sk = st.sk; st.sk = 0; }
 
   const bu = aggBook(up), bd = aggBook(dn);
   const sig = JSON.stringify([bu, bd]);
   if (sig !== st.sig) {
     st.sig = sig;
-    msg.up = bu ?? { b: [], a: [] };
-    msg.down = bd ?? { b: [], a: [] };
+    st.prev ??= new Map();
+    if (reset) st.prev.clear();
+    const diff = (name: string, cur: Lvl[]): Lvl[] => {
+      const old = st.prev!.get(name) ?? new Map<number, number>(), now = new Map<number, number>(cur), out: Lvl[] = [];
+      for (const [c, v] of now) if (old.get(c) !== v) out.push([c, v]);
+      for (const c of old.keys()) if (!now.has(c)) out.push([c, 0]);
+      st.prev!.set(name, now);
+      return out;
+    };
+    msg.du = { b: diff("ub", bu?.b ?? []), a: diff("ua", bu?.a ?? []) };
+    msg.dd = { b: diff("db", bd?.b ?? []), a: diff("da", bd?.a ?? []) };
   }
 
   const fresh: any[] = [];
@@ -1057,7 +1090,7 @@ el("bLog").onclick=function(){
   if(navigator.clipboard)navigator.clipboard.writeText(txt).then(function(){toast("Скопировано строк: "+OLOG.length)}).catch(fallback);else fallback();
 };
 function toast(msg){
-  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>100)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
+  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
   var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},String(msg).indexOf("⏱")>=0?12000:2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
@@ -1325,6 +1358,26 @@ function addTrades(list,hist){
   if(tape.length>220)tape.length=220;
   tapeDirty=true;
 }
+var RAW={};
+function merge(tok,d){
+  var r=RAW[tok]||(RAW[tok]={b:{},a:{}}),out={};
+  ["b","a"].forEach(function(k){
+    d[k].forEach(function(x){if(x[1]>0)r[k][x[0]]=x[1];else delete r[k][x[0]]});
+    out[k]=Object.keys(r[k]).map(function(c){return[Number(c),r[k][c]]}).sort(function(x,y){return k==="b"?y[0]-x[0]:x[0]-y[0]});
+  });
+  return out;
+}
+// ───── ловим зависания: кто виноват ─────
+var lastArr=0,lastSrv=0,stallAt=0,stallMs=0,FRZ=0;
+function freeze(m){
+  var a=performance.now(),gc=a-lastArr,gs=m.now-lastSrv,first=!lastArr||m.reset;lastArr=a;lastSrv=m.now;
+  if(first||gc<350||document.visibilityState!=="visible")return;
+  if(a-lastT>300){stallAt=a;stallMs=a-lastT} // сообщение пришло раньше кадра после зависания браузера
+  var who=a-stallAt<1500?"БРАУЗЕР/КОМП (кадр завис на "+Math.round(stallMs)+" мс)":(gs>300&&!m.sk?"СЕРВЕР (сам молчал "+Math.round(gs)+" мс)":"СЕТЬ между тобой и сервером");
+  FRZ++;
+  OLOG.push(new Date().toISOString().slice(11,23)+" ⏸ фриз "+Math.round(gc)+" мс: "+who+" | "+coin+" | Binance напрямую молчал "+Math.round(Date.now()-(CH.bn.wsAt||0))+" мс | сервер тупит "+(m.feed?m.feed.lag:"?")+" | пропусков "+(m.sk||0));
+  if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
+}
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
   skew=m.now-Date.now();
@@ -1336,10 +1389,11 @@ function onMsg(m){
     S.slug=m.slug;
     if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
   }
-  if(m.reset)clearAll();
+  if(m.reset){clearAll();RAW={}}
+  freeze(m);
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
-  if(m.up)setBook("Up",m.up);
-  if(m.down)setBook("Down",m.down);
+  if(m.du)setBook("Up",merge("Up",m.du));
+  if(m.dd)setBook("Down",merge("Down",m.dd));
   if(m.prof){PR.Up=toMap(m.prof.up);PR.Down=toMap(m.prof.down)}
   if(m.tr&&m.tr.length)addTrades(m.tr,!!m.hist);
 }
@@ -1542,6 +1596,7 @@ function draw(tok,dt){
 
 var lastT=performance.now(),FPS=60;
 function frame(now){
+  if(now-lastT>300&&document.visibilityState==="visible"){stallAt=performance.now();stallMs=now-lastT}
   FPS+=(1000/Math.max(1,now-lastT)-FPS)*0.05;
   var dt=Math.min(120,Math.max(1,now-lastT));lastT=now;
   var nowS=Date.now()+skew;
@@ -1849,7 +1904,7 @@ function ui(){
   }
   var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="спред "+(v.ba-v.bb)+"¢ · "+(PING_C===null?"—":PING_C)+" мс"});
-  if(FEED)el("stat").textContent=Math.round(FPS)+" кадр/с · задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
+  if(FEED)el("stat").textContent="фризов "+FRZ+" · сервер тупит "+(FEED.lag||0)+" мс · "+(FEED.mps||0)+" сообщ/с · "+Math.round(FPS)+" кадр/с · задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
   if(M&&el("tmr")){var sx=NAV?NAV.state:"live",ms=(sx==="future"?M.openMs:M.closeMs)-now,sc=Math.max(0,Math.round(ms/1000)),tm=el("tmr");
     tm.textContent=sx==="closed"?"резолв…":Math.floor(sc/60)+":"+pad(sc%60);
@@ -2657,7 +2712,7 @@ const srv = http.createServer(async (req, res) => {
       });
       res.write(": ok\n\n");
       const st: Stream = { key: url.searchParams.get("key") ?? "BTC|5", pin: url.searchParams.get("slug") ?? "", slug: "", lastSeq: 0, sig: "", tick: 0, lastErr: 0, res };
-      const run = (): void => { if (res.writableNeedDrain) return; try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); } };
+      const run = (): void => { if (res.writableNeedDrain) { st.sk = (st.sk ?? 0) + 1; return; } try { streamTick(st); } catch (e) { console.log("[dom] ошибка потока:", (e as Error).message); } };
       flushers.add(run);
       const iv = setInterval(run, STREAM_MS);
       const stop = (): void => { clearInterval(iv); flushers.delete(run); };
