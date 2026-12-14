@@ -557,7 +557,13 @@ function clTw(short: string, v: number, tms: number): void {
 }
 let pmAt = 0, cbAt = 0, cbSock: WebSocket | null = null;
 const CB_MAP = new Map(COINS.map((c) => [c.short + "-USD", c.short] as [string, string]));
-function clTickPm(short: string, px: number, tms: number): void { pmAt = Date.now(); clTick(short, px, tms); }
+const pmBy = new Map<string, number>(), cbPx = new Map<string, number>(), cbOff = new Map<string, number>();
+function clTickPm(short: string, px: number, tms: number): void {
+  pmAt = Date.now(); pmBy.set(short, pmAt);
+  const cb = cbPx.get(short);
+  if (cb && px > 0 && Date.now() - cbAt < 3000) cbOff.set(short, px - cb); // разница Chainlink − Coinbase
+  clTick(short, px, tms);
+}
 /** Запасной источник цен: если Polymarket не отдаёт Chainlink (нужны API-ключи / поток отключён), берём Coinbase USD — он очень близок к Chainlink. */
 function connectCb(): void {
   if (MOCK) return;
@@ -575,8 +581,9 @@ function connectCb(): void {
       const short = CB_MAP.get(String(j.product_id));
       if (!short) return;
       cbAt = Date.now();
-      if (Date.now() - pmAt < 10_000) return; // Polymarket жив — он главнее
-      clTick(short, Number(j.price), Date.parse(j.time));
+      cbPx.set(short, Number(j.price));
+      if (Date.now() - (pmBy.get(short) ?? 0) < 5_000) return; // Polymarket жив — он главнее
+      clTick(short, Number(j.price) + (cbOff.get(short) ?? 0), Date.parse(j.time));
     } catch { /* */ }
   });
   const retry = (): void => { if (ping) clearInterval(ping); if (cbSock === sock) setTimeout(connectCb, 3000); };
@@ -676,8 +683,8 @@ setInterval(() => {
 function clStatus(short: string): any {
   const s = clS(short);
   const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
-  const viaCb = !MOCK && Date.now() - pmAt > 10_000 && Date.now() - cbAt < 10_000;
-  return { mode: viaCb ? "Coinbase USD (замена Chainlink)" : (clMode || "—"), ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000 };
+  const viaCb = !MOCK && Date.now() - (pmBy.get(short) ?? 0) > 5_000 && Date.now() - cbAt < 10_000;
+  return { mode: viaCb ? "Coinbase USD (замена Chainlink)" : (clMode || "—"), ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000, lag: s.at && s.ts ? Math.max(0, s.at - s.ts) : null };
 }
 
 function mockCl(): void {
@@ -1843,12 +1850,18 @@ function drawChart(kind,dt){
   var ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
   var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
   ctx.font="11px "+FAM;ctx.textBaseline="middle";
-  var arr=ch.c,cl0=1e18;
+  var arr=ch.c;
   if(kind==="cl"){
-    // слева от первой живой свечи Chainlink — тусклая история Binance, чтобы график не был пустым
-    cl0=arr.length?arr[0].t:1e18;
-    var bc=CH.bn.spot||CH.bn.c,pc=[];for(i=0;i<bc.length;i++)if(bc[i].t<cl0)pc.push(bc[i]);
-    arr=pc.concat(arr);
+    // пропуски и прошлое заполняем тусклыми свечами Binance, сдвинутыми на уровень Chainlink
+    var have={},fill=[];for(i=0;i<arr.length;i++)have[arr[i].t]=arr[i];
+    [CH.bn.spot||[],CH.bn.c].forEach(function(src){
+      var off=null,j,x;
+      for(j=src.length-1;j>=0;j--){x=src[j];if(have[x.t]&&!have[x.t].f){off=have[x.t].c-x.c;break}}
+      if(off===null&&arr.length)return;
+      off=off||0;
+      for(j=0;j<src.length;j++){x=src[j];if(have[x.t])continue;var y={t:x.t,o:x.o+off,h:x.h+off,l:x.l+off,c:x.c+off,f:1};have[x.t]=y;fill.push(y)}
+    });
+    arr=fill.concat(arr).sort(function(a,b){return a.t-b.t});
   }
   if(!arr.length){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("ждём данные…",10,20);return}
   var AX=72,BH=20,TP=10,slot=ch.slot,plotW=W-AX,plotH=H-BH-TP,lastT=arr[arr.length-1].t;
@@ -1879,13 +1892,13 @@ function drawChart(kind,dt){
     // линия по ценам закрытия; последняя точка — текущая цена
     ctx.save();ctx.strokeStyle="#3f8fe8";ctx.lineWidth=1.8;ctx.lineJoin="round";
     for(i=1;i<m;i++){
-      ctx.globalAlpha=(kind==="cl"&&vis[i].t<cl0)?0.35:1;
+      ctx.globalAlpha=vis[i].f?0.35:1;
       ctx.beginPath();ctx.moveTo(xl(vis[i-1].t)+slot/2,yOf(vis[i-1].c));ctx.lineTo(xl(vis[i].t)+slot/2,yOf(vis[i].c));ctx.stroke();
     }
     ctx.restore();
   }else for(i=0;i<m;i++){
     var k0=vis[i],cx=xl(k0.t)+slot/2,col=k0.c>=k0.o?UP:DN;
-    ctx.globalAlpha=(kind==="cl"&&k0.t<cl0)?0.35:1;ctx.fillStyle=col;
+    ctx.globalAlpha=k0.f?0.35:1;ctx.fillStyle=col;
     var yh=yOf(k0.h),yl=yOf(k0.l),yo=yOf(k0.o),yc=yOf(k0.c);
     ctx.fillRect(Math.round(cx)-0.5,yh,1,Math.max(1,yl-yh));
     ctx.fillRect(cx-slot*0.34,Math.min(yo,yc),slot*0.68,Math.max(1,Math.abs(yo-yc)));
@@ -1894,7 +1907,7 @@ function drawChart(kind,dt){
   // Chainlink: линия TWAP и цена-цель
   if(tw&&tw.length){
     ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
-    for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
+    for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0||tw[i][0]-tw[i-1][0]>10000){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
     ctx.stroke();
     if(info){
       var pyy=yOf(info.ptb);ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xw,pyy);ctx.lineTo(plotW,pyy);ctx.stroke();ctx.setLineDash([]);
@@ -1973,6 +1986,7 @@ function chartUI(){
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
   if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '}
   h+=(st&&st.ok)?'<span class="pos" title="'+esc(st.mode)+'">●</span>':'<span class="neg">● '+esc((st&&st.err)||"нет данных")+'</span>';
+  if(st&&st.ok)h+=' <span class="mut">'+esc(st.mode)+(st.lag==null?'':' · '+(st.lag/1000).toFixed(1)+' с')+'</span>';
   el("clS").innerHTML=h;
   var bs="";
   if(b.px)bs='<b>'+fmtP(b.px,b.px)+'</b> ';
