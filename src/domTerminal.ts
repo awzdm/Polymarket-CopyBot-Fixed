@@ -240,6 +240,8 @@ function handleWsMessage(raw: string): void {
       pushTrade({ t, px, sz, side: String(ev.side).toUpperCase() === "SELL" ? "SELL" : "BUY", tokenId: String(ev.asset_id) });
     }
   }
+  checkTriggers();
+  checkChases();
   kick();
 }
 
@@ -822,6 +824,9 @@ body.embed #menu .seg,body.embed #menu .seg:has(#bMinus),body.embed #menu .seg:h
 body.embed #menu #bHelp,body.embed #menu .seg .mut,body.embed #menu #theme{display:inline-block}
 body.embed #bar{gap:6px;padding:4px 6px}body.embed #kpi{gap:14px}body.embed #bar .btn{padding:3px 6px}
 body.emb2 #kFin,body.emb2 #kDep,body.emb2 #bReal{display:none}
+.chase{display:flex;align-items:center;gap:3px;padding:0 6px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.chase:has(#chk:checked){border-color:var(--acc);color:var(--acc)}.chase input[type=number]{width:34px;background:var(--bg);color:inherit;border:0;font:inherit}
+body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -1142,7 +1147,7 @@ function hasOrder(S,tok,q){for(var i=0;i<S.orders.length;i++)if(S.orders[i].tok=
 function cancelAt(tok,q){if(REAL){rpost("/api/cancel",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,q:q},function(r){toast(r.ok?"Снято лимиток: "+r.count:"⛔ "+r.err);pollLive()});return}var S=PS(),b=S.orders.length;S.orders=S.orders.filter(function(o){return !(o.tok===tok&&o.q===q)});if(S.orders.length<b){psave();toast("Лимитка снята")}}
 function cancelTok(toks){if(REAL){toks.forEach(function(t){rpost("/api/cancel",{key:coin+"|"+win,slug:M?M.slug:"",tok:t},function(r){toast(r.ok?(r.count?"Снято лимиток: "+r.count:"Лимиток нет"):"⛔ "+r.err);pollLive()})});return}var S=PS();if(!S)return;var b=S.orders.length+(S.pend?S.pend.length:0);S.orders=S.orders.filter(function(o){return toks.indexOf(o.tok)<0});if(S.pend)S.pend=S.pend.filter(function(o){return toks.indexOf(o.tok)<0});var b2=S.orders.length+(S.pend?S.pend.length:0);psave();toast(b-b2>0?"Снято лимиток/отложек: "+(b-b2):"Лимиток нет")}
 function exitPos(toks,topup){
-  if(REAL){toks.forEach(function(t){var p=LIVE.pos[t];var go=function(){if(p&&p.n>=0.01)realOrder(t,"SELL","mkt",p.n,0,!!topup,true);else{toast("Позиции нет");pollLive()}};
+  if(REAL){toks.forEach(function(t){var p=LIVE.pos[t];var go=function(){if(p&&p.n>=0.01)realOrder(t,"SELL","mkt",p.n,0,!!topup,true);else cancelTok([t])};
     go()});return}
   var S=PS();if(!S)return;var any=false;
   toks.forEach(function(t){
@@ -1186,6 +1191,19 @@ function paperSettle(S){
   S.orders=[];S.rl={Up:0,Down:0};S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};S.pend=[];psave();
   if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
 }
+function chaseOn(){try{return localStorage.getItem("chase1")==="1"}catch(e){return false}}
+function chaseCap(){try{var c=localStorage.getItem("chaseCap1");return c===null?10:Number(c)||0}catch(e){return 10}}
+function chaseBuy(tok,n){
+  if(REAL){rpost("/api/order",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:"BUY",kind:"chase",n:n,cap:chaseCap()},function(r){toast(r.ok?r.msg:"⛔ "+r.err);if(!r.ok)beep("err");pollLive()});return}
+  var S=PS(),v=V[tok];if(!S||!v.have)return;
+  var q=Math.max(1,Math.min(v.bb+1,v.ba-1)),add=chaseCap();
+  S.orders.push({id:PAPER.nid++,tok:tok,side:"BUY",q:q,sz:n,rem:n,ahead:0,chase:1,cap:add?v.ba+add:99});psave();
+  toast("Набираю "+tok+" "+n+" шт в спред (бумага)");
+}
+function paperChase(){
+  if(REAL)return;var S=PSP();if(!S)return;
+  S.orders.forEach(function(o){var v=V[o.tok];if(!o.chase||!v.have||v.bb<=o.q)return;var t=Math.max(1,Math.min(v.bb+1,v.ba-1));if(t>o.q&&t<=o.cap){o.q=t;o.ahead=0}});
+}
 function onClickBook(tok,e){
   var v=V[tok],S=PS();if(!v.have||!S||!M)return;
   var x=e.offsetX,y=e.offsetY;if(x<v.vx0)return;
@@ -1195,7 +1213,7 @@ function onClickBook(tok,e){
   if(vHeld&&e.button===0){setPend(tok,q);return}
   if(e.button===1){cancelAt(tok,q);return}
   if(x>=v.ox&&hasOrder(S,tok,q)){cancelAt(tok,q);return}
-  if(e.button===0){if(q>=v.ba)mktOrder(tok,"BUY",n);else placeLimit(tok,"BUY",q,n)}
+  if(e.button===0){if(q>=v.ba){if(chaseOn())chaseBuy(tok,n);else mktOrder(tok,"BUY",n)}else placeLimit(tok,"BUY",q,n)}
   else if(e.button===2){if(q<=v.bb)mktOrder(tok,"SELL",n);else placeLimit(tok,"SELL",q,n)}
 }
 // подвал под стаканом: объём, поза, результат
@@ -1533,7 +1551,7 @@ function frame(now){
   var target=mode==="tape"?Math.min(520,45+rateG*38):30;
   spd+=(target-spd)*(1-Math.exp(-dt/300));
   P+=spd*dt/1000;
-  paperTpSl();paperPend();draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
+  paperTpSl();paperPend();paperChase();draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
   requestAnimationFrame(frame);
 }
 
@@ -1869,6 +1887,11 @@ function ui(){
   k3.innerHTML='<small id="tmrL">до конца</small><b id="tmr">—</b>';
   mid.appendChild(k1);mid.appendChild(k2);mid.appendChild(k3);
   ["bPrev","bLive","bNext","bReal"].forEach(function(i){right.appendChild(el(i))});
+  var cl=document.createElement("label");cl.className="chase";cl.title="ЛКМ по аскам не бьёт по рынку, а ставит лимитку в спред и переставляет, пока не нальют";
+  cl.innerHTML='<input type="checkbox" id="chk"> в спред +<input type="number" id="chCap" min="0" max="99">¢';right.appendChild(cl);
+  var sync=function(){el("chk").checked=chaseOn();if(document.activeElement!==el("chCap"))el("chCap").value=chaseCap()};sync();window.addEventListener("storage",sync);
+  el("chk").onchange=function(){try{localStorage.setItem("chase1",this.checked?"1":"0")}catch(e){}this.blur()};
+  el("chCap").oninput=function(){try{localStorage.setItem("chaseCap1",this.value)}catch(e){}};
   var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
   el("bPrev").textContent="◀";el("bNext").textContent="▶";
   bar.appendChild(el("coins"));bar.appendChild(el("wins"));bar.appendChild(mid);bar.appendChild(right);
@@ -2264,6 +2287,7 @@ async function liveOrderRaw(b: any): Promise<any> {
     }
     throw new Error("не купилось: " + (lastE || "нет ответа"));
   }
+  if (b.exit) chaseKill(b, null);
   if (b.exit && lOrders.some((o) => o.tokenId === tokenId)) await liveCancel({ key: b.key, slug: b.slug, tok: b.tok }).catch(() => null); // снимаем лимитки тут же, без лишнего круга браузер↔сервер
   const have = lPos.get(tokenId);
   if (!have || have.n < 0.01) throw new Error("нет позиции по этому токену (ни в сделках терминала, ни на счёте Polymarket)");
@@ -2327,15 +2351,104 @@ async function liveOrderRaw(b: any): Promise<any> {
   }
   throw new Error("продажа не прошла: " + lastErr + (minErr && !b.topup ? " · остаток меньше минимума биржи: нажми Shift+Д — докупит до минимума и продаст" : ""));
 }
+// ── «вход лимиткой в спред»: стоим лучшим бидом и переставляемся, пока не нальют ──
+interface Chase { slug: string; key: string; tok: "Up" | "Down"; tokenId: string; n: number; done: number; cap: number; o: LOrd | null; busy: boolean; dead: boolean; fails: number; last: number; moves: number }
+const chases = new Map<string, Chase>();
+function chaseEnd(c: Chase, kind: string, why: string): void {
+  chases.delete(c.tokenId);
+  pushEv(kind, `В спред ${c.tok}: ${why} · налито ${(c.done + (c.o?.matched ?? 0)).toFixed(2)} из ${c.n}, перестановок ${c.moves}`);
+}
+/** Лучший чужой бид в центах (свою заявку не считаем, иначе будем перебивать сами себя). */
+function otherBid(c: Chase): number | null {
+  let best: number | null = null;
+  for (const [k, v] of books.get(c.tokenId)?.bids ?? []) {
+    const q = Math.floor(k / 10);
+    const own = c.o && c.o.q === q ? c.o.sz - c.o.matched : 0;
+    if (v - own > 0.5 && (best === null || q > best)) best = q;
+  }
+  return best;
+}
+async function chaseStep(c: Chase): Promise<void> {
+  if (c.busy || !chases.has(c.tokenId)) return;
+  const mk = mktAll.get(c.slug);
+  const stop = c.dead || !armed || !mk || mk.m.closeTimeMs <= Date.now();
+  const bk = aggBook(c.tokenId);
+  const ask = bk && bk.a.length ? bk.a[0][0] : null;
+  const bid = otherBid(c);
+  const filled = c.done + (c.o?.matched ?? 0);
+  if (c.n - filled < 0.01) { chaseEnd(c, "in", "набрано"); return; }
+  const target = ask === null || bid === null ? null : Math.max(1, Math.min(bid + 1, ask - 1));
+  const gone = c.o !== null && !lOrders.includes(c.o);
+  if (!stop && c.o && !gone && (bid === null || bid <= c.o.q)) return; // мы лучший бид, ждём
+  if (!stop && Date.now() - c.last < 150) return;
+  c.busy = true;
+  try {
+    if (c.o) { // сначала снять старую и узнать, сколько по ней налили, иначе можно купить дважды
+      const o = c.o;
+      const res: any = await clobSvc.cancelOrders([o.id]).catch(() => null);
+      const r: any = await clobSvc.getOrder(o.id);
+      if (!r) throw new Error("биржа не отдала старую заявку");
+      const m = Number(r.size_matched ?? 0);
+      if (m > o.matched) { applyL(o.tokenId, "BUY", o.q / 100, m - o.matched); o.matched = m; }
+      const st = String(r.status ?? "").toUpperCase();
+      if (!(res?.canceled?.includes?.(o.id) || st.startsWith("CANCEL") || st === "MATCHED" || o.matched >= o.sz - 1e-9)) return;
+      const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1);
+      c.done += o.matched; c.o = null;
+    }
+    const left = Math.floor((c.n - c.done) * 100) / 100;
+    if (left < 0.01) { chaseEnd(c, "in", "набрано"); return; }
+    if (stop || c.dead) { chaseEnd(c, "out", "снято"); return; }
+    if (target === null) return;
+    if (c.cap && target > c.cap) { chaseEnd(c, "err", `цена ушла выше ${c.cap}¢, бросил`); return; }
+    if (left * target / 100 > MAX_USD) { chaseEnd(c, "err", `лимит ордера $${MAX_USD}`); return; }
+    c.last = Date.now();
+    const r = await clobSvc.placeGtcLimitOrder({ tokenId: c.tokenId, side: sideEnum.BUY, price: target / 100, size: left, offsetPct: 0, allowBelowMin: true });
+    if (!r.orderId) throw new Error("нет номера ордера");
+    c.o = { id: r.orderId, slug: c.slug, tokenId: c.tokenId, tok: c.tok, key: c.key, side: "BUY", q: target, sz: left, matched: 0, closeMs: mk!.m.closeTimeMs, fails: 0 };
+    lOrders.push(c.o); c.moves++; c.fails = 0;
+  } catch (e) {
+    c.last = Date.now();
+    if (++c.fails >= 3) chaseEnd(c, "err", `остановился: ${(e as Error).message.slice(0, 90)}. ПРОВЕРЬ лимитки`);
+  } finally { c.busy = false; }
+}
+function checkChases(): void { for (const c of chases.values()) void chaseStep(c); }
+setInterval(checkChases, 100);
+function startChase(b: any): any {
+  if (!clobSvc) throw new Error("реал не включён");
+  if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
+  const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
+  if (!mk || mk.m.closeTimeMs <= Date.now()) throw new Error("окно закрыто или не найдено");
+  const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
+  const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
+  const n = Math.floor(Number(b.n)), add = Math.round(Number(b.cap) || 0);
+  if (!(n >= 1) || n > 5000) throw new Error("плохой объём");
+  const bk = aggBook(tokenId);
+  const ask = bk && bk.a.length ? bk.a[0][0] : null;
+  if (ask === null) throw new Error("нет аска в стакане");
+  if (n * ask / 100 > MAX_USD) throw new Error(`лимит ордера $${MAX_USD}`);
+  const old = chases.get(tokenId);
+  if (old && !old.dead) throw new Error("уже набираю на этой стороне (пробел — снять)");
+  if (old) throw new Error("прошлый набор ещё снимается, нажми ещё раз");
+  chases.set(tokenId, { slug: mk.m.eventSlug, key: mk.key, tok, tokenId, n, done: 0, cap: add > 0 ? Math.min(99, ask + add) : 0, o: null, busy: false, dead: false, fails: 0, last: 0, moves: 0 });
+  checkChases();
+  return { ok: true, msg: `Набираю ${tok} ${n} шт в спред${add > 0 ? `, не дороже ${Math.min(99, ask + add)}¢` : ""}` };
+}
+function chaseKill(b: any, q: number | null): number {
+  const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
+  let k = 0;
+  for (const c of chases.values()) if (mk && c.slug === mk.m.eventSlug && (!b.tok || c.tok === b.tok) && (q === null || c.o?.q === q)) { c.dead = true; k++; }
+  return k;
+}
 async function liveCancel(b: any): Promise<any> {
   if (!clobSvc) throw new Error("реал не включён");
   const key = String(b.key ?? "");
   const q = b.q === undefined ? null : Math.round(Number(b.q));
   const mkc = mkOf(key, String(b.slug ?? ""));
+  const killed = chaseKill(b, q);
   const sel = lOrders.filter((o) => mkc && o.slug === mkc.m.eventSlug && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
   const pr = lPend.filter((o) => mkc && o.slug === mkc.m.eventSlug && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
   for (const o of pr) lPend.splice(lPend.indexOf(o), 1);
-  if (!sel.length) return { ok: true, count: pr.length };
+  if (!sel.length) return { ok: true, count: pr.length + killed };
   try { await clobSvc.cancelOrders(sel.map((o) => o.id)); } catch (e) { if (!/not found|cancel|matched|no order|does not exist/i.test((e as Error).message)) throw new Error("не отменилось: " + (e as Error).message); }
   for (const o of sel) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
   void reconcile(sel); // ответ сразу, досчитываем исполнения в фоне
@@ -2419,7 +2532,7 @@ async function liveTpsl(b: any): Promise<any> {
   if (t.tp === null && t.sl === null) lTrig.delete(tokenId); else lTrig.set(tokenId, t);
   return { ok: true };
 }
-setInterval(() => {
+function checkTriggers(): void {
   if (!clobSvc || !armed || lTrig.size === 0) return;
   for (const [tokenId, t] of [...lTrig]) {
     const p = lPos.get(tokenId);
@@ -2431,14 +2544,15 @@ setInterval(() => {
     if (!hit || exiting.has(tokenId)) continue;
     lTrig.delete(tokenId);
     exiting.add(tokenId);
-    const job = (): Promise<any> => liveOrder({ key: t.key, slug: t.slug, tok: t.tok, side: "SELL", kind: "mkt", n: p.n });
-    runTok(tokenId, job).finally(() => exiting.delete(tokenId)).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
+    const job = (): Promise<any> => liveOrder({ key: t.key, slug: t.slug, tok: t.tok, side: "SELL", kind: "mkt", n: p.n, exit: true }); // exit: сначала снимет лимитки, чтобы акции не были заняты
+    job().finally(() => exiting.delete(tokenId)).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
       pushEv("err", `${hit === "tp" ? "Тейк" : "Стоп"} не сработал: ${e.message}`);
       const mk = mktAll.get(t.slug);
-      if (mk && mk.m.closeTimeMs > Date.now()) lTrig.set(tokenId, t); // пробуем снова
+      if (mk && mk.m.closeTimeMs > Date.now()) setTimeout(() => { if (!lTrig.has(tokenId)) lTrig.set(tokenId, t); }, 200); // пробуем снова
     });
   }
-}, 150);
+}
+setInterval(checkTriggers, 100); // подстраховка, основная проверка — на каждом обновлении стакана
 function readBody(req: http.IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
     let d = "";
@@ -2473,7 +2587,10 @@ const srv = http.createServer(async (req, res) => {
       }
       const job = (): Promise<any> => (url.pathname === "/api/order" ? liveOrder(b) : url.pathname === "/api/tpsl" ? liveTpsl(b) : url.pathname === "/api/pend" ? livePend(b) : liveCancel(b));
       let p: Promise<any>;
-      if (url.pathname === "/api/order" && b.kind === "lim" && b.side === "BUY") { // не ждут очереди
+      if (url.pathname === "/api/order" && b.kind === "chase") {
+        try { jsonOut(res, startChase(b)); } catch (e) { jsonOut(res, { ok: false, err: (e as Error).message }); }
+        return;
+      } else if (url.pathname === "/api/order" && b.kind === "lim" && b.side === "BUY") { // не ждут очереди
         const q = job(); inflight.add(q); const done = (): void => { inflight.delete(q); }; q.then(done, done); p = q;
       } else if (url.pathname === "/api/order" && b.exit) {
         const id = tokKeyOf(b);
