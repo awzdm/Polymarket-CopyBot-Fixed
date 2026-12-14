@@ -207,6 +207,7 @@ function pushTrade(tr: { t?: number; px: number; sz: number; side: "BUY" | "SELL
 function handleWsMessage(raw: string): void {
   if (raw === "PONG") return;
   msgN++;
+  { const t = Date.now(); if (lastRaw && t - lastRaw > 500 && t - wsSince > 3000) pmGap = { at: t, ms: t - lastRaw }; lastRaw = t; }
   let j: any;
   try { j = JSON.parse(raw); } catch { return; }
   const arr = Array.isArray(j) ? j : [j];
@@ -246,7 +247,7 @@ function handleWsMessage(raw: string): void {
 }
 
 const viewed = new Map<string, number>(); // slug → когда последний раз показывали
-let subbed = new Set<string>(), wsSince = 0, msgN = 0, msgRate = 0, loopLag = 0, loopMax = 0, loopAt = Date.now();
+let subbed = new Set<string>(), wsSince = 0, msgN = 0, msgRate = 0, loopLag = 0, loopMax = 0, loopAt = Date.now(), lastRaw = 0, pmGap = { at: 0, ms: 0 };
 function connectWs(): void {
   if (MOCK) return;
   const now = Date.now(), need = new Set<string>(), extra = new Set<string>();
@@ -706,7 +707,7 @@ function streamTick(st: Stream): void {
   const bs = binSnap.get(mk.key);
   const msg: any = {
     now: Date.now(), slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
-    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag },
+    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag, gap: pmGap },
     nav: pk.nav,
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
   };
@@ -872,7 +873,7 @@ body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v15</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v17</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button><button class="btn sm" id="bLog">📋 копировать логи</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1082,15 +1083,15 @@ function realOrder(tok,side,kind,n,q,topup,exit){
 }
 setInterval(pollLive,5000);pollLive(); // пинг и страховка
 function money(x){return (x>=0?"+":"-")+"$"+Math.abs(x).toFixed(2)}
-var toastT=null,OLOG=[];try{OLOG=JSON.parse(localStorage.getItem("olog1"+(EMB===2?"_2":""))||"[]")}catch(e){}
+var toastT=null,OLOG=[];try{OLOG=JSON.parse(localStorage.getItem("olog2"+(EMB===2?"_2":""))||"[]")}catch(e){}
 el("bLog").onclick=function(){
-  var other=[];try{other=JSON.parse(localStorage.getItem("olog1"+(EMB===2?"":"_2"))||"[]")}catch(e){}var txt=OLOG.concat(other).sort().join("\n");
+  var other=[];try{other=JSON.parse(localStorage.getItem("olog2"+(EMB===2?"":"_2"))||"[]")}catch(e){}var txt=OLOG.concat(other).sort().join("\n");
   if(!txt){toast("Логов пока нет: сделай реальную заявку");return}
   var fallback=function(){var a=document.createElement("textarea");a.value=txt;a.style.cssText="position:fixed;inset:10%;z-index:20;width:80%;height:80%";document.body.appendChild(a);a.select();a.onblur=function(){a.remove()}};
   if(navigator.clipboard)navigator.clipboard.writeText(txt).then(function(){toast("Скопировано строк: "+OLOG.length)}).catch(fallback);else fallback();
 };
 function toast(msg){
-  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(11,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
+  if(String(msg).indexOf("⏱")>=0){OLOG.push(new Date().toISOString().slice(5,23)+" "+msg+" | пинг "+PING_C+" | задержка данных "+Math.round(LAG)+" | сервер→биржа "+(FEED?FEED.ping:"?"));if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
   var t=el("toast");t.textContent=msg;t.className="toast show";if(toastT)clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},String(msg).indexOf("⏱")>=0?12000:2400)}
 
 // сделка: обновляем позицию (средняя цена, реализованный результат)
@@ -1368,15 +1369,18 @@ function merge(tok,d){
   return out;
 }
 // ───── ловим зависания: кто виноват ─────
-var lastArr=0,lastSrv=0,stallAt=0,stallMs=0,FRZ=0;
+var lastArr=0,lastSrv=0,stallAt=0,stallMs=0,FRZ=0,gapSeen=0;
+function logLine(t){OLOG.push(new Date().toISOString().slice(5,23)+" "+t);if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}}
 function freeze(m){
+  var g=m.feed&&m.feed.gap;
+  if(g&&g.at&&g.at!==gapSeen){if(gapSeen&&document.visibilityState==="visible"){FRZ++;logLine("⏸ фриз "+g.ms+" мс: БИРЖА не слала данные серверу | "+coin)}gapSeen=g.at}else if(!gapSeen)gapSeen=1;
   var a=performance.now(),gc=a-lastArr,gs=m.now-lastSrv,first=!lastArr||m.reset;lastArr=a;lastSrv=m.now;
   if(first||gc<350||document.visibilityState!=="visible")return;
   if(a-lastT>300){stallAt=a;stallMs=a-lastT} // сообщение пришло раньше кадра после зависания браузера
   var who=a-stallAt<1500?"БРАУЗЕР/КОМП (кадр завис на "+Math.round(stallMs)+" мс)":(gs>300&&!m.sk?"СЕРВЕР (сам молчал "+Math.round(gs)+" мс)":"СЕТЬ между тобой и сервером");
   FRZ++;
-  OLOG.push(new Date().toISOString().slice(11,23)+" ⏸ фриз "+Math.round(gc)+" мс: "+who+" | "+coin+" | Binance напрямую молчал "+Math.round(Date.now()-(CH.bn.wsAt||0))+" мс | сервер тупит "+(m.feed?m.feed.lag:"?")+" | пропусков "+(m.sk||0));
-  if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog1"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
+  OLOG.push(new Date().toISOString().slice(5,23)+" ⏸ фриз "+Math.round(gc)+" мс: "+who+" | "+coin+" | Binance напрямую молчал "+Math.round(Date.now()-(CH.bn.wsAt||0))+" мс | сервер тупит "+(m.feed?m.feed.lag:"?")+" | пропусков "+(m.sk||0));
+  if(OLOG.length>200)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
 }
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
@@ -1956,6 +1960,7 @@ function ui(){
   gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
   document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
+logLine("— открыта версия v17"+(EMB?" (половина "+coin+")":""));
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
