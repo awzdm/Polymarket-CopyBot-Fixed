@@ -961,9 +961,9 @@ body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
 </div>
 <div class="vsp" id="vsp" title="тяни — ширина стаканов/графиков"></div>
 <div class="charts" id="charts">
-  <div class="box" id="cb1"><h3><span id="clT">Chainlink</span><span><span id="clS" class="mut"></span> <button class="btn sm" id="rsCl" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cCl"></canvas></div>
+  <div class="box" id="cb1"><h3><span id="clT">Chainlink</span><span><span id="clS" class="mut"></span> <button class="btn sm" id="lnCl" title="свечи или линия">линия</button> <button class="btn sm" id="rsCl" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cCl"></canvas></div>
 <div class="rsz" id="rsz" title="тяни — высота графиков"></div>
-  <div class="box" id="cb2"><h3><span id="bnT">Binance</span><span><span id="bnS" class="mut"></span> <button class="btn sm" id="rsBn" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cBn"></canvas></div>
+  <div class="box" id="cb2"><h3><span id="bnT">Binance</span><span><span id="bnS" class="mut"></span> <button class="btn sm" id="lnBn" title="свечи или линия">линия</button> <button class="btn sm" id="rsBn" title="вернуть авто-масштаб">авто</button></span></h3><canvas id="cBn"></canvas></div>
 </div>
 </div>
 <div id="stats" style="display:none;position:fixed;inset:6% 8%;z-index:10;flex-direction:column;gap:8px;padding:12px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;box-shadow:0 10px 40px rgba(0,0,0,.6)">
@@ -1799,10 +1799,10 @@ function connectBn(){
       if(!ch.px&&h.length)ch.px=h[h.length-1].c;
     }).catch(function(){hist(i+1)});
   })(0);
-  var wsHosts=["wss://fstream.binance.com/market/ws/"];
+  var wsHosts=["wss://fstream.binance.com/public/ws/"];
   function open(){
     if(gen!==bnGen)return;
-    var w=new WebSocket(wsHosts[bnHostI%wsHosts.length]+sym.toLowerCase()+"@aggTrade");bnWS=w;
+    var w=new WebSocket(wsHosts[bnHostI%wsHosts.length]+sym.toLowerCase()+"@trade");bnWS=w;
     w.onopen=function(){ch.ok=true};
     w.onmessage=function(e){var d;try{d=JSON.parse(e.data)}catch(x){return}var p=+d.p;if(!(p>0))return;ch.wsAt=ch.tickAt=Date.now();
       if(d.E){var off=ch.wsAt-d.E;if(ch.off===undefined||off<ch.off)ch.off=off;ch.lag=off-ch.off;if(ch.lag>1500&&ch.wsAt-(ch.re||0)>5000){ch.re=ch.wsAt;ch.off=undefined;ch.lag=0;connectBn();return}}
@@ -1875,7 +1875,15 @@ function drawChart(kind,dt){
   var xw=xl(lastT);ctx.fillStyle="rgba(255,255,255,.045)";ctx.fillRect(xw,TP,plotW-xw,plotH);
   // свечи
   var UP="#24c87d",DN="#f05064";
-  for(i=0;i<m;i++){
+  if(ch.line){
+    // линия по ценам закрытия; последняя точка — текущая цена
+    ctx.save();ctx.strokeStyle="#3f8fe8";ctx.lineWidth=1.8;ctx.lineJoin="round";
+    for(i=1;i<m;i++){
+      ctx.globalAlpha=(kind==="cl"&&vis[i].t<cl0)?0.35:1;
+      ctx.beginPath();ctx.moveTo(xl(vis[i-1].t)+slot/2,yOf(vis[i-1].c));ctx.lineTo(xl(vis[i].t)+slot/2,yOf(vis[i].c));ctx.stroke();
+    }
+    ctx.restore();
+  }else for(i=0;i<m;i++){
     var k0=vis[i],cx=xl(k0.t)+slot/2,col=k0.c>=k0.o?UP:DN;
     ctx.globalAlpha=(kind==="cl"&&k0.t<cl0)?0.35:1;ctx.fillStyle=col;
     var yh=yOf(k0.h),yl=yOf(k0.l),yo=yOf(k0.o),yc=yOf(k0.c);
@@ -1924,6 +1932,11 @@ function drawChart(kind,dt){
   function toMan(){if(!ch.man){ch.man=true;ch.my0=ch.y0;ch.my1=ch.y1}}
   function reset(){ch.man=false;ch.xo=0;ch.slot=CSLOT;ch.have=false}
   el(k2==="cl"?"rsCl":"rsBn").onclick=reset;
+  var lb=el(k2==="cl"?"lnCl":"lnBn");
+  try{ch.line=localStorage.getItem("chLine_"+k2)==="1"}catch(e){}
+  function showLn(){lb.textContent=ch.line?"свечи":"линия"}
+  lb.onclick=function(){ch.line=!ch.line;try{localStorage.setItem("chLine_"+k2,ch.line?"1":"0")}catch(e){}showLn()};
+  showLn();
   c.addEventListener("dblclick",reset);
   c.addEventListener("pointerdown",function(e){
     if(e.button!==0||!ch.have)return;
