@@ -253,6 +253,37 @@ function applyChange(c: any): boolean {
   return true;
 }
 
+// ───── «чёрный ящик»: стакан разошёлся с лентой — записываем, что говорит каждый источник (на торговлю не влияет) ─────
+interface Probe { trade?: { px: number; at: number }; said?: { bb: number; ba: number; at: number }; bookAt?: number; chAt?: number; since: number; last: number }
+const probes = new Map<string, Probe>();
+const mismatches: Array<{ id: number; tok: string; text: string }> = [];
+let mmSeq = 0;
+function probe(tok: string): Probe { let p = probes.get(tok); if (!p) { p = { since: 0, last: 0 }; probes.set(tok, p); } return p; }
+const cents = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? "?" : String(Math.round(v * 1000) / 10));
+function checkMismatch(tok: string): void {
+  const p = probes.get(tok), now = Date.now();
+  if (!p?.trade || MOCK) return;
+  const s = snapOf(tok);
+  const off = !!s && now - p.trade.at < 3000 && ((s.ask !== null && p.trade.px > s.ask + 0.025) || (s.bid !== null && p.trade.px < s.bid - 0.025));
+  if (!off) { p.since = 0; return; }
+  if (!p.since) p.since = now;
+  if (now - p.since < 700 || now - p.last < 5000) return;
+  p.last = now;
+  const ago = (t?: number): string => (t ? String(now - t) : "никогда");
+  const head = `лента ${cents(p.trade.px)}¢ | стакан сервера ${cents(s!.bid)}/${cents(s!.ask)} (изменения ${ago(p.chAt)} мс назад, полный снимок ${ago(p.bookAt)} мс назад) | биржа в изменениях пишет ${cents(p.said?.bb)}/${cents(p.said?.ba)} (${ago(p.said?.at)} мс назад)`;
+  void (async () => {
+    let rest = "не ответил";
+    try {
+      const r = await fetch(`${CLOB_HOST}/book?token_id=${tok}`, { signal: AbortSignal.timeout(4000) });
+      const ob: any = await r.json();
+      const b = (ob.bids ?? []).map((o: any) => Number(o.price)), a = (ob.asks ?? []).map((o: any) => Number(o.price));
+      rest = `${cents(b.length ? Math.max(...b) : null)}/${cents(a.length ? Math.min(...a) : null)}`;
+    } catch { /* */ }
+    mismatches.push({ id: ++mmSeq, tok, text: `${head} | REST-запрос ${rest}` });
+    if (mismatches.length > 20) mismatches.shift();
+  })();
+}
+
 function handleWsMessage(raw: string): void {
   if (raw === "PONG") return;
   msgN++; msgTotal++;
@@ -263,12 +294,19 @@ function handleWsMessage(raw: string): void {
   for (const ev of arr) {
     const et = ev?.event_type;
     if (et === "book" && ev.asset_id) {
+      probe(String(ev.asset_id)).bookAt = Date.now();
       if (applyBook(ev)) watchBook(String(ev.asset_id), Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "price_change") {
       const list: any[] = Array.isArray(ev.price_changes) ? ev.price_changes : [];
       const touched = new Set<string>();
       for (const c of list) if (c?.asset_id && applyChange(c)) touched.add(String(c.asset_id));
+      for (const c of list) {
+        if (!c?.asset_id) continue;
+        const p = probe(String(c.asset_id));
+        p.chAt = Date.now();
+        if (c.best_bid !== undefined) p.said = { bb: Number(c.best_bid), ba: Number(c.best_ask), at: Date.now() };
+      }
       for (const id of touched) watchBook(id, Number(ev.timestamp));
       wsLastEvent = Date.now();
     } else if (et === "last_trade_price") {
@@ -277,6 +315,7 @@ function handleWsMessage(raw: string): void {
       let t = Number(ev.timestamp);
       if (!(t > 1e11)) t = Date.now(); // секунды/пусто → сейчас
       wsLastEvent = Date.now();
+      probe(String(ev.asset_id)).trade = { px, at: Date.now() };
       pushTrade({ t, px, sz, side: String(ev.side).toUpperCase() === "SELL" ? "SELL" : "BUY", tokenId: String(ev.asset_id) });
     }
   }
@@ -703,7 +742,7 @@ setInterval(() => {
 }, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
-interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number }
+interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number; mm?: number }
 
 function profile(tok: string, openMs: number): Array<[number, number, number]> {
   const m = new Map<number, [number, number]>();
@@ -760,6 +799,9 @@ function streamTick(st: Stream): void {
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
   };
   if (reset) msg.reset = true;
+  checkMismatch(up);
+  const mm = mismatches.filter((x) => x.tok === up && x.id > (st.mm ?? 0));
+  if (mm.length) { msg.mm = mm.map((x) => x.text); st.mm = mm[mm.length - 1].id; }
   msg.ids = [up, dn]; // чтобы браузер мог сам взять картинку стакана у Polymarket
   if (st.sk) { msg.sk = st.sk; st.sk = 0; }
   // паузы именно этого стакана (Down зеркален Up, поэтому хватает одного)
@@ -1522,6 +1564,13 @@ function logStalls(m){
     logLine("◼ стакан стоял "+x.ms+" мс: "+why+" | "+coin+" | по часам биржи "+(x.exMs===null?"?":x.exMs)+" мс | по другим стаканам за это время "+x.other+" сообщ | сервер тупит "+x.srv);
   });
 }
+function logMismatch(m){
+  if(!m.mm)return;
+  var d="нет";
+  if(DB.ids&&DB.bk[DB.ids[0]]){var x=DB.bk[DB.ids[0]],b=Object.keys(x.b).map(Number),a=Object.keys(x.a).map(Number);
+    d=(b.length?Math.max.apply(null,b)/10:"?")+"/"+(a.length?Math.min.apply(null,a)/10:"?")+" (обновлялся "+(Date.now()-DB.at)+" мс назад)"}
+  m.mm.forEach(function(t){logLine("‼ РАСХОЖДЕНИЕ | "+coin+" | "+t+" | прямой в браузере "+d+" | на экране "+(DB.active?"прямой":"серверный")+" "+(V.Up.have?V.Up.bb+"/"+V.Up.ba:"?"))});
+}
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
   skew=m.now-Date.now();
@@ -1534,7 +1583,7 @@ function onMsg(m){
     if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
   }
   if(m.reset){clearAll();RAW={}}
-  freeze(m);logStalls(m);
+  freeze(m);logStalls(m);logMismatch(m);
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
   var su=m.du?merge("Up",m.du):null,sd=m.dd?merge("Down",m.dd):null; // серверный стакан держим всегда — это запасной путь
   directNeed(m.ids);
@@ -2125,7 +2174,7 @@ function ui(){
   gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
   document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
-logLine("— открыта версия v20"+(EMB?" (половина "+coin+")":""));
+logLine("— открыта версия v21"+(EMB?" (половина "+coin+")":""));
 function updDirect(){var b=el("bDirect");b.textContent="прямой стакан: "+(DB.on?"вкл":"выкл");b.className="btn"+(DB.on?" on":"")}
 el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1",DB.on?"1":"0")}catch(e){}updDirect();connect()};updDirect();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
