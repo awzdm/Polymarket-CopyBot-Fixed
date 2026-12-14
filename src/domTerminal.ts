@@ -234,11 +234,13 @@ function watchBook(tok: string, ts: number): void {
   w.at = at; w.ts = ts; w.total = msgTotal;
 }
 
+let resyncN = 0; // сколько раз стакан сбрасывали (для лога в браузере)
 /** Пропустили обновление: очищаем стакан и переподписываемся, ждём новый book. */
 function resyncBook(tok: string): void {
   if (MOCK) return;
   const lb = getBook(tok);
   if (lb.resync) return;
+  resyncN++;
   lb.resync = true; lb.wsBook = false; lb.seeded = false; lb.snap = false;
   lb.epoch = ""; lb.seq = 0;
   lb.bids.clear(); lb.asks.clear(); lb.ev++;
@@ -785,11 +787,12 @@ function streamTick(st: Stream): void {
   const bs = binSnap.get(mk.key);
   const msg: any = {
     now: Date.now(), slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
-    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag, gap: pmGap },
+    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag, gap: pmGap, rs: resyncN },
     nav: pk.nav,
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
   };
   if (reset) msg.reset = true;
+  msg.ids = [up, dn]; // чтобы браузер мог сам взять картинку стакана у Polymarket
   if (st.sk) { msg.sk = st.sk; st.sk = 0; }
   // паузы именно этого стакана (Down зеркален Up, поэтому хватает одного)
   const stalls = watches.get(up)?.list.filter((x) => x.id > (st.stall ?? 0));
@@ -954,7 +957,7 @@ body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v17</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bDirect" title="брать картинку стакана напрямую у Polymarket"></button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v17</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button><button class="btn sm" id="bLog">📋 копировать логи</button></div>
 <div class="head" id="head">Загрузка…</div></div>
@@ -1456,6 +1459,71 @@ function addTrades(list,hist){
   tapeDirty=true;
 }
 var RAW={};
+// ───── прямой стакан: браузер берёт картинку у Polymarket сам, как сайт. Только для экрана; ордера, стопы и отложки идут через сервер, как раньше ─────
+var DB={ws:null,key:"",ids:null,bk:{},cur:{},at:0,prev:0,prevTs:0,opened:0,tried:0,ping:null,timer:null,active:false,resync:0,on:true};
+try{DB.on=localStorage.getItem("direct1")!=="0"}catch(e){}
+function directStop(){
+  if(DB.ws){DB.ws.onopen=DB.ws.onmessage=DB.ws.onclose=DB.ws.onerror=null;try{DB.ws.close()}catch(e){}}
+  clearInterval(DB.ping);clearTimeout(DB.timer);DB.ws=null;DB.timer=null;DB.key="";DB.bk={};DB.cur={};DB.at=0;DB.prev=0;DB.prevTs=0;
+}
+function directFresh(){
+  return !!(DB.on&&DB.ws&&DB.ws.readyState===1&&DB.ids&&DB.bk[DB.ids[0]]&&DB.bk[DB.ids[1]]&&Date.now()-DB.at<3000);
+}
+function directNeed(ids){
+  if(MOCKC||!DB.on||!ids)return;
+  var key=ids.join(","),dead=!DB.ws||DB.ws.readyState>1||(Date.now()-Math.max(DB.at,DB.opened)>10000);
+  if(key===DB.key&&!dead)return;
+  if(key===DB.key&&Date.now()-DB.tried<3000)return;
+  directStop();DB.ids=ids;DB.key=key;DB.tried=DB.opened=Date.now();
+  var w;try{w=new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market")}catch(e){return}
+  DB.ws=w;
+  w.onopen=function(){w.send(JSON.stringify({type:"market",assets_ids:ids}));DB.ping=setInterval(function(){try{w.send("PING")}catch(e){}},10000)};
+  w.onmessage=function(e){if(e.data!=="PONG")try{directMsg(JSON.parse(e.data))}catch(x){}};
+}
+function directResync(){DB.resync++;if(DB.resync<=20)logLine("прямой стакан: пропущено обновление, переподключаюсь | "+coin);directStop()}
+function directMsg(j){
+  var arr=Array.isArray(j)?j:[j],i,n,ev,id,touched=false,ts=0;
+  for(i=0;i<arr.length;i++){
+    ev=arr[i];
+    if(ev.event_type==="book"&&DB.ids.indexOf(ev.asset_id)>=0){
+      id=ev.asset_id;var c0=DB.cur[id];
+      if(c0&&ev.epoch&&c0[0]===ev.epoch&&ev.seq<c0[1])continue; // старый снимок поверх свежего не кладём
+      var nb={b:{},a:{}};
+      (ev.bids||[]).forEach(function(o){if(+o.size>0)nb.b[Math.round(o.price*1000)]=+o.size});
+      (ev.asks||[]).forEach(function(o){if(+o.size>0)nb.a[Math.round(o.price*1000)]=+o.size});
+      DB.bk[id]=nb;DB.cur[id]=[ev.epoch||"",ev.seq||0];
+      if(id===DB.ids[0]){touched=true;ts=+ev.timestamp}else DB.at=Date.now();
+    }else if(ev.event_type==="price_change"){
+      var list=ev.price_changes||[];
+      for(n=0;n<list.length;n++){
+        var c=list[n];id=c.asset_id;var bk=DB.bk[id];if(!bk)continue;
+        if(c.epoch){var cu=DB.cur[id];
+          if(cu[0]){if(cu[0]!==c.epoch)return directResync();if(c.seq<=cu[1])continue;if(c.seq>cu[1]+1)return directResync()}
+          DB.cur[id]=[c.epoch,c.seq]}
+        var side=String(c.side).toUpperCase()==="BUY"?bk.b:bk.a,px=Math.round(c.price*1000);
+        if(+c.size>0)side[px]=+c.size;else delete side[px];
+        if(id===DB.ids[0]){touched=true;ts=+ev.timestamp}else DB.at=Date.now();
+      }
+    }
+  }
+  if(!touched)return;
+  var t=Date.now();
+  if(DB.prev&&t-DB.prev>=250&&t-DB.opened>3000&&document.visibilityState==="visible")
+    logLine("◻ прямой стакан стоял "+(t-DB.prev)+" мс | "+coin+" | по часам биржи "+(ts&&DB.prevTs?ts-DB.prevTs:"?")+" мс");
+  DB.prev=DB.at=t;DB.prevTs=ts;
+  if(!DB.timer)DB.timer=setTimeout(directPaint,30);
+}
+function directAgg(m,bid){
+  var o={},k,c;
+  for(k in m){c=Math.min(99,Math.max(1,bid?Math.floor(k/10):Math.ceil(k/10)));o[c]=(o[c]||0)+m[k]}
+  return Object.keys(o).map(function(x){return[Number(x),Math.round(o[x])]}).sort(function(x,y){return bid?y[0]-x[0]:x[0]-y[0]});
+}
+function directSource(on){if(on!==DB.active){DB.active=on;logLine("стакан на экране: "+(on?"НАПРЯМУЮ от Polymarket":"через сервер")+" | "+coin)}}
+function directPaint(){
+  DB.timer=null;if(!directFresh()||!M)return;
+  directSource(true);
+  ["Up","Down"].forEach(function(t,i){var bk=DB.bk[DB.ids[i]];setBook(t,{b:directAgg(bk.b,true),a:directAgg(bk.a,false)})});
+}
 function merge(tok,d){
   var r=RAW[tok]||(RAW[tok]={b:{},a:{}}),out={};
   ["b","a"].forEach(function(k){
@@ -1478,7 +1546,10 @@ function freeze(m){
   OLOG.push(new Date().toISOString().slice(5,23)+" ⏸ фриз "+Math.round(gc)+" мс: "+who+" | "+coin+" | Binance напрямую молчал "+Math.round(Date.now()-(CH.bn.wsAt||0))+" мс | сервер тупит "+(m.feed?m.feed.lag:"?")+" | пропусков "+(m.sk||0));
   if(OLOG.length>400)OLOG.shift();try{localStorage.setItem("olog2"+(EMB===2?"_2":""),JSON.stringify(OLOG))}catch(e){}
 }
+var rsSeen=null;
 function logStalls(m){
+  var rs=m.feed?m.feed.rs:null;
+  if(rs!=null){if(rsSeen!==null&&rs>rsSeen)logLine("↻ сервер сбросил стакан и ждёт новый: +"+(rs-rsSeen)+" раз | "+coin);rsSeen=rs}
   if(!m.stalls||document.visibilityState!=="visible")return;
   m.stalls.forEach(function(x){
     var why=x.srv>=x.ms/2?"тормозил сам сервер":(x.exMs===null?"нет времени биржи":(x.exMs<x.ms/2?"сообщения ЗАСТРЯЛИ (по часам биржи прошло мало)":"биржа НЕ ВЫПУСКАЛА обновлений"));
@@ -1499,15 +1570,20 @@ function onMsg(m){
   if(m.reset){clearAll();RAW={}}
   freeze(m);logStalls(m);
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
-  if(m.du)setBook("Up",merge("Up",m.du));
-  if(m.dd)setBook("Down",merge("Down",m.dd));
+  var su=m.du?merge("Up",m.du):null,sd=m.dd?merge("Down",m.dd):null; // серверный стакан держим всегда — это запасной путь
+  directNeed(m.ids);
+  if(!directFresh()){
+    var back=DB.active;directSource(false);
+    if(su||back)setBook("Up",su||merge("Up",{b:[],a:[]}));
+    if(sd||back)setBook("Down",sd||merge("Down",{b:[],a:[]}));
+  }
   if(m.prof){PR.Up=toMap(m.prof.up);PR.Down=toMap(m.prof.down)}
   if(m.tr&&m.tr.length)addTrades(m.tr,!!m.hist);
 }
 var es=null;
 function connect(){
   if(es){es.close();es=null}
-  clearAll();M=null;ensureS();
+  clearAll();directStop();M=null;ensureS();
   es=new EventSource("/api/stream?key="+encodeURIComponent(coin+"|"+win)+"&slug="+encodeURIComponent(PIN)+"&t="+encodeURIComponent(tk));
   es.onmessage=function(e){try{onMsg(JSON.parse(e.data))}catch(x){}};
   es.onerror=function(){el("stat").textContent="нет связи с сервером, переподключаюсь…"};
@@ -2031,7 +2107,7 @@ function ui(){
   }
   var pg=(PING_C!==null?" · пинг "+PING_C:"")+" · заявка: лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+" · рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+" мс";
   ["Up","Down"].forEach(function(tk2){var v=V[tk2];if(v.have)el(tk2==="Up"?"upsum":"dnsum").textContent="спред "+(v.ba-v.bb)+"¢ · "+(PING_C===null?"—":PING_C)+" мс"});
-  if(FEED)el("stat").textContent="фризов "+FRZ+" · сервер тупит "+(FEED.lag||0)+" мс · "+(FEED.mps||0)+" сообщ/с · "+Math.round(FPS)+" кадр/с · задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
+  if(FEED)el("stat").textContent="стакан: "+(DB.active?"напрямую":"через сервер")+" · фризов "+FRZ+" · сервер тупит "+(FEED.lag||0)+" мс · "+(FEED.mps||0)+" сообщ/с · "+Math.round(FPS)+" кадр/с · задержка данных "+Math.round(LAG)+" мс · Polymarket: "+(FEED.ws?"подключено"+(FEED.last!==null?" ("+FEED.last+"с назад)":""):"нет связи")+" · лента "+rateG.toFixed(1)+" сд/с · пинг: вы→сервер "+(PING_C===null?"—":PING_C)+" мс, сервер→Polymarket "+(FEED.ping==null?"—":FEED.ping)+" мс"+(LIVE.ordMs?", последний ордер "+LIVE.ordMs+" мс (лимит "+(LIVE.limMs==null?"—":LIVE.limMs)+", рынок "+(LIVE.mktMs==null?"—":LIVE.mktMs)+")":"")+" · бумага: "+money(PAPER.real);
   footUI();finUI();chartUI();
   if(M&&el("tmr")){var sx=NAV?NAV.state:"live",ms=(sx==="future"?M.openMs:M.closeMs)-now,sc=Math.max(0,Math.round(ms/1000)),tm=el("tmr");
     tm.textContent=sx==="closed"?"резолв…":Math.floor(sc/60)+":"+pad(sc%60);
@@ -2083,7 +2159,9 @@ function ui(){
   gear.onclick=function(e){e.stopPropagation();menu.classList.toggle("show")};
   document.addEventListener("pointerdown",function(e){if(!menu.contains(e.target)&&e.target!==gear)menu.classList.remove("show")},true);
 })();
-logLine("— открыта версия v18"+(EMB?" (половина "+coin+")":""));
+logLine("— открыта версия v19"+(EMB?" (половина "+coin+")":""));
+function updDirect(){var b=el("bDirect");b.textContent="прямой стакан: "+(DB.on?"вкл":"выкл");b.className="btn"+(DB.on?" on":"")}
+el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1",DB.on?"1":"0")}catch(e){}updDirect();connect()};updDirect();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
