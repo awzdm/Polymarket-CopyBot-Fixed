@@ -1208,6 +1208,18 @@ function mktOrder(tok,side,n){
   toast((side==="BUY"?"Куплено ":"Продано ")+tok+" "+Math.round(got)+" @ "+avg.toFixed(1)+"¢"+(rem>0?" (не хватило ликвидности: "+Math.round(rem)+")":""));
   return got;
 }
+// покупка по рынку на сумму в долларах
+var usdBusy={};
+function buyUsd(tok,usd){
+  var v=V[tok];if(!v.have||!M||!PS())return;
+  if(!REAL){mktOrder(tok,"BUY",usd*100/v.ba);return}
+  if(usdBusy[tok])return;usdBusy[tok]=true;toast("отправляю $"+usd+"…");
+  rpost("/api/order",{key:coin+"|"+win,slug:M.slug,tok:tok,side:"BUY",kind:"mkt",n:1,usd:usd},function(r){
+    usdBusy[tok]=false;
+    if(r.ok){if(r.fill)FL[tok][Math.round(r.fill.px)]={t:Date.now(),side:"BUY",sz:r.fill.n};toast(r.msg);beep("in")}else{toast("⛔ "+r.err);beep("err")}
+    pollLive();
+  });
+}
 // лимитка: встаёт в очередь за теми, кто уже стоит на уровне
 function placeLimit(tok,side,q,n){
   if(REAL){realOrder(tok,side,"lim",n,q);return}
@@ -1328,21 +1340,23 @@ function onClickBook(tok,e){
   if(vHeld&&e.button===0){setPend(tok,q);return}
   if(e.button===1){cancelAt(tok,q);return}
   if(x>=v.ox&&hasOrder(S,tok,q)){cancelAt(tok,q);return}
-  if(e.button===0){if(q>=v.ba){if(chaseOn())chaseBuy(tok,n);else mktOrder(tok,"BUY",n)}else placeLimit(tok,"BUY",q,n)}
+  if(e.button===0){if(q>=v.ba){if(USD1)buyUsd(tok,1);else if(chaseOn())chaseBuy(tok,n);else mktOrder(tok,"BUY",n)}else placeLimit(tok,"BUY",q,n)}
   else if(e.button===2){if(q<=v.bb)mktOrder(tok,"SELL",n);else placeLimit(tok,"SELL",q,n)}
 }
 // подвал под стаканом: объём, поза, результат
 var PRE=[5,10,25,50,100];try{var pz=JSON.parse(localStorage.getItem("presets1")||"null");if(pz&&pz.length===5)PRE=pz.map(function(x){return Math.max(1,Math.round(Number(x))||1)})}catch(e){}
-function setSize(n){n=Math.round(Number(n)||0);if(n<1)return;PAPER.size=n;syncSize();psave()}
-function syncSize(){["Up","Down"].forEach(function(t){var inp=el("sz"+t);if(document.activeElement!==inp)inp.value=PAPER.size;var cs=el("ch"+t).querySelectorAll(".chp");for(var i=0;i<cs.length;i++)cs[i].className="chp"+(Number(cs[i].getAttribute("data-n"))===PAPER.size?" on":"")})}
+var USD1=false;try{USD1=localStorage.getItem("usd1")==="1"}catch(e){}
+function setUsd(on){USD1=on;try{localStorage.setItem("usd1",on?"1":"0")}catch(e){}syncSize()}
+function setSize(n){n=Math.round(Number(n)||0);if(n<1)return;PAPER.size=n;USD1=false;try{localStorage.setItem("usd1","0")}catch(e){}syncSize();psave()}
+function syncSize(){["Up","Down"].forEach(function(t){var inp=el("sz"+t);if(document.activeElement!==inp)inp.value=PAPER.size;var cs=el("ch"+t).querySelectorAll(".chp");for(var i=0;i<cs.length;i++)cs[i].className="chp"+((cs[i].getAttribute("data-usd")?USD1:(!USD1&&Number(cs[i].getAttribute("data-n"))===PAPER.size))?" on":"")})}
 function buildFoot(){
   ["Up","Down"].forEach(function(t){
-    var h='<span class="mut">Объём</span>';
+    var h='<span class="mut">Объём</span><span class="chp" data-usd="1" title="клавиша 0 · клик по аскам покупает на $1">0·$1</span>';
     PRE.forEach(function(n,i){h+='<span class="chp" data-n="'+n+'" data-i="'+i+'" title="клавиша '+(i+1)+' · двойной клик — изменить">'+(i+1)+'·'+n+'</span>'});
     h+='<input type="number" min="1" step="1" id="sz'+t+'"><span class="mut">шт</span>';
     el("ch"+t).innerHTML=h;
     if(!el("ch"+t)._b){el("ch"+t)._b=1;
-      el("ch"+t).addEventListener("click",function(e){var n=e.target.getAttribute&&e.target.getAttribute("data-n");if(n)setSize(n)});
+      el("ch"+t).addEventListener("click",function(e){if(e.target.getAttribute&&e.target.getAttribute("data-usd")){setUsd(true);return}var n=e.target.getAttribute&&e.target.getAttribute("data-n");if(n)setSize(n)});
       el("ch"+t).addEventListener("dblclick",function(e){var i=e.target.getAttribute&&e.target.getAttribute("data-i");if(i===null||i===undefined)return;var v=prompt("Объём для клавиши "+(Number(i)+1)+" (шт):",PRE[i]),n=Math.round(Number(v));if(n>=1){PRE[i]=n;try{localStorage.setItem("presets1",JSON.stringify(PRE))}catch(er){}buildFoot()}});
     }
     el("sz"+t).addEventListener("input",function(){setSize(this.value)});
@@ -1379,6 +1393,7 @@ document.addEventListener("keydown",function(e){
   var tg=e.target&&e.target.tagName;if(tg==="TEXTAREA")return;if(tg==="INPUT"&&e.code==="Enter"){e.target.blur();return}
   var kk=(e.key||"").toLowerCase();
   if(tg!=="INPUT"&&!e.ctrlKey&&!e.altKey&&!e.metaKey){var dg=/^(?:Digit|Numpad)([1-5])$/.exec(e.code||"");if(dg){setSize(PRE[Number(dg[1])-1]);toast("Объём: "+PAPER.size+" шт");return}}
+  if(tg!=="INPUT"&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.code==="Digit0"||e.code==="Numpad0")){setUsd(true);toast("Объём: $1 по рынку");return}
   if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
   if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"],e.shiftKey);return}
   if(e.code==="ShiftLeft"){if(!e.repeat)allW(function(w){w.recenter()});return}
@@ -2441,6 +2456,31 @@ async function liveOrderRaw(b: any): Promise<any> {
     lOrders.push({ id: r.orderId, slug: mk.m.eventSlug, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
     lastOrdMs = lastLimMs = Date.now() - tOrd0;
     return { ok: true, ms: lastOrdMs, msg: `Лимитка ${side === "BUY" ? "на покупку" : "на продажу"} ${tok} ${n} @ ${q}¢ выставлена` };
+  }
+  // рыночная покупка на сумму в долларах
+  if (side === "BUY" && Number(b.usd) > 0) {
+    const usdB = Number(b.usd);
+    if (usdB < 1) throw new Error("биржа не принимает рыночную покупку меньше $1");
+    if (usdB > MAX_USD) throw new Error(`лимит ордера $${MAX_USD}`);
+    let lastU = "нет аска в стакане";
+    for (let k = 0; k < 4; k++) {
+      const snap = snapOf(tokenId);
+      const ask = snap?.ask ?? (bestAsk !== null ? bestAsk / 100 : null);
+      if (ask === null) break;
+      try {
+        const r = await clobSvc.placeLimitOrder({ tokenId, side: sd, price: ask, size: usdB / ask, maxSlippagePct: 0.5, maxBuyPrice: 0.99, priceAtCap: true, cleanAmount: true, allowBelowMin: true, snapshot: snap });
+        const f = resolveFill(Number(r?.filledSize ?? 0), Number(r?.filledUsdc ?? 0), ask);
+        if (f.sh <= 0) throw new Error("не исполнилось");
+        applyL(tokenId, "BUY", f.avg, f.sh);
+        lastOrdMs = lastMktMs = Date.now() - tOrd0;
+        return { ok: true, ms: lastOrdMs, msg: `Куплено ${tok} на $${(f.sh * f.avg).toFixed(2)}: ${f.sh.toFixed(2)} шт @ ${(f.avg * 100).toFixed(1)}¢ (${lastOrdMs} мс)`, fill: { px: f.avg * 100, n: f.sh } };
+      } catch (e) {
+        lastU = (e as Error).message;
+        if (!/no orders|not.*match|fully filled|liquidity|не исполнилось|FAK/i.test(lastU)) break; // при неясной ошибке не повторяем, чтобы не купить дважды
+        await new Promise((r2) => setTimeout(r2, 40));
+      }
+    }
+    throw new Error("не купилось: " + lastU);
   }
   // рыночный (FAK)
   if (side === "BUY") {
