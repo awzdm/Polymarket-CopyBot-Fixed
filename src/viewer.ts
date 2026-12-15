@@ -1,5 +1,5 @@
 /**
- * «Polymarket Live» v23 — терминал-просмотр (стакан + лента + графики), как Tiger/cScalp, но для Polymarket.
+ * «Polymarket Live» v23.1 — терминал-просмотр (стакан + лента + графики), как Tiger/cScalp, но для Polymarket.
  * Торговля: бумажная (в браузере, деньги не трогает) и РЕАЛ (только при DOM_LIVE=on + DOM_TOKEN + PRIVATE_KEY + FUNDER_ADDRESS и кнопке РЕАЛ).
  *
  * Запуск:        npx tsx src/viewer.ts            (нужны файлы viewer.ts, trade.ts, viewer.html — рядом)
@@ -7,13 +7,9 @@
  *                DOM_MOCK=1 (выдуманные данные, чтобы посмотреть вид без Polymarket)
  *                по желанию: PM_API_KEY / PM_API_SECRET / PM_API_PASSPHRASE — настоящий Chainlink-поток Polymarket
  *
- * Как устроено (почему не фризит):
- *  1. Ядро: один WebSocket к Polymarket, стакан в памяти по каждому токену. Сверка с лучшими ценами биржи из price_change
- *     и с REST раз в секунду: если стакан разошёлся с биржей — перезаливаем и помечаем «недостоверен».
- *  2. В браузер — свой WebSocket (TCP_NODELAY, без сжатия). Идёт сырой поток: изменения уровней и сделки; стакан собирает браузер.
- *  3. Конфляция: браузер подтверждает каждое сообщение. Если подтверждения запаздывают (сеть Европа—Вьетнам потеряла пакет),
- *     сервер НЕ копит очередь устаревшего, а потом одним снимком шлёт СЕЙЧАС-состояние. Никакого «проматывания» старого.
- *  4. Каждые ≤50 мс идёт «пульс» — по нему браузер видит, что связь жива, и пишет, кто виноват в паузе: сеть, сервер, биржа или браузер.
+ * v23.1: конфляция теперь считает порог от реального RTT клиента (раньше порог 250 мс был меньше пинга
+ *        Вьетнам—сервер ~300 мс, и канал работал по схеме «отправил — жди ack», отсюда паузы каждые ~0.5 с).
+ *        Сверка с REST больше не считает расхождением то, что вызвано событиями, пришедшими во время запроса.
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -105,6 +101,7 @@ interface Client {
   q: Map<string, Map<number, number>>; snap: Set<string>; trades: any[][]; cq: Array<[number, number]>;
   seq: number; inflight: Array<[number, number]>; conf: boolean; confN: number; lastSend: number; lastCs: number; alive: boolean; coin: string;
   evSince: number; liveSig: string; liveAt: number;
+  rtt: number; // сглаженный реальный RTT до браузера, мс (по ack)
 }
 const clients = new Set<Client>();
 let sched = false;
@@ -204,6 +201,8 @@ async function doVerify(tok: string): Promise<void> {
     const now = Date.now();
     const same = lb.seeded && topMills(rb, true) === topMills(lb.bids, true) && topMills(ra, false) === topMills(lb.asks, false);
     if (same) { lb.vAt = now; lb.vBad = 0; if (lb.bad) { lb.bad = false; lb.badSince = 0; lb.quirk = now + 5000; } return; }
+    // v23.1: пока летел REST-запрос, по WebSocket пришли свежие события — сравнение устарело, пересборку не делаем
+    if (lb.seeded && !lb.bad && lb.lastEv !== ev0) return;
     const wsSilent = lb.lastEv === ev0 && !wsRecent;
     if (lb.seeded && !lb.bad && !wsSilent && lb.vBad < 1) { lb.vBad++; return; } // WS шёл параллельно — нужно второе подтверждение
     const f = (v: number | null): string => (v === null ? "—" : String(v / 10));
@@ -495,16 +494,23 @@ function flushClient(c: Client, now: number): void {
   if (!c.cur || c.cur.slug !== pk.mk.slug) switchMarket(c, pk.mk, pk.nav, now);
   else { const sig = JSON.stringify(pk.nav); if (sig !== c.navSig) { c.navSig = sig; send(c, { t: "nav", nav: pk.nav }); } }
   const cur = c.cur!;
-  // Конфляция: браузер не успевает подтверждать (сеть встала). Ничего не копим — потом одним снимком шлём актуальное.
+  // Конфляция: канал реально встал. Порог зависит от измеренного RTT клиента (ack не может прийти быстрее RTT),
+  // иначе при пинге 300 мс сервер считал бы канал «вставшим» постоянно.
+  const rtt = Math.max(c.rtt, 50);
+  const limit = Math.max(1500, rtt * 4);
   const lag = c.inflight.length ? now - c.inflight[0][1] : 0;
-  if (lag > 250 || c.inflight.length > 400 || c.ws.bufferedAmount > 512 * 1024) {
+  if (lag > limit || c.inflight.length > 400 || c.ws.bufferedAmount > 512 * 1024) {
     if (!c.conf) { c.conf = true; c.confN++; }
     c.q.clear(); c.snap.add(cur.up); c.snap.add(cur.dn);
     if (c.trades.length > 600) c.trades.splice(0, c.trades.length - 600);
     if (c.cq.length > 600) c.cq.splice(0, c.cq.length - 600);
     return;
   }
-  if (c.conf) { if (c.inflight.length > 0) return; c.conf = false; }
+  if (c.conf) {
+    // выходим, как только очередь в пути рассосалась (не ждём полностью пустого списка)
+    if (lag > rtt * 2 + 300 || c.ws.bufferedAmount > 64 * 1024) return;
+    c.conf = false;
+  }
   const out: any = { n: ++c.seq, ts: now };
   let any = false;
   if (c.snap.size) {
@@ -545,13 +551,19 @@ setInterval(() => { // состояние торговли: позиции, ли
 setInterval(() => { for (const c of clients) if (c.cur) wsKick(c.cur); }, 250);
 
 function addClient(sock: WebSocket): void {
-  const c: Client = { ws: sock, key: "BTC|5", pin: "", cur: null, navSig: "", toks: new Set(), q: new Map(), snap: new Set(), trades: [], cq: [], seq: 0, inflight: [], conf: false, confN: 0, lastSend: 0, lastCs: 0, alive: true, coin: "", evSince: -1, liveSig: "", liveAt: 0 };
+  const c: Client = { ws: sock, key: "BTC|5", pin: "", cur: null, navSig: "", toks: new Set(), q: new Map(), snap: new Set(), trades: [], cq: [], seq: 0, inflight: [], conf: false, confN: 0, lastSend: 0, lastCs: 0, alive: true, coin: "", evSince: -1, liveSig: "", liveAt: 0, rtt: 0 };
   clients.add(c);
   sock.on("pong", () => { c.alive = true; });
   sock.on("message", (d) => {
     let m: any;
     try { m = JSON.parse(d.toString()); } catch { return; }
-    if (m.t === "a") { const n = Number(m.n); while (c.inflight.length && c.inflight[0][0] <= n) c.inflight.shift(); }
+    if (m.t === "a") {
+      const n = Number(m.n), tn = Date.now();
+      while (c.inflight.length && c.inflight[0][0] <= n) {
+        const e = c.inflight.shift()!;
+        if (e[0] === n) c.rtt = c.rtt ? c.rtt * 0.9 + (tn - e[1]) * 0.1 : tn - e[1]; // измеряем реальный RTT по ack
+      }
+    }
     else if (m.t === "ping") { trade.touch(); send(c, { t: "pong", p: m.p, ts: Date.now() }); }
     else if (m.t === "hist") send(c, { t: "hist", h: trade.histOut() });
     else if (m.t === "arm" || m.t === "order" || m.t === "cancel" || m.t === "tpsl" || m.t === "pend") {
@@ -651,7 +663,7 @@ srv.on("upgrade", (req, socket, head) => {
 });
 process.on("uncaughtException", (e) => console.log("[v23] ошибка:", e.message));
 process.on("unhandledRejection", (e) => console.log("[v23] ошибка:", (e as Error)?.message ?? e));
-srv.listen(PORT, "0.0.0.0", () => console.log(`[v23] Polymarket Live на порту ${PORT}${MOCK ? " (ТЕСТОВЫЕ ДАННЫЕ)" : ""}${TOKEN ? ", нужен ?t=<DOM_TOKEN>" : ""}`));
+srv.listen(PORT, "0.0.0.0", () => console.log(`[v23.1] Polymarket Live на порту ${PORT}${MOCK ? " (ТЕСТОВЫЕ ДАННЫЕ)" : ""}${TOKEN ? ", нужен ?t=<DOM_TOKEN>" : ""}`));
 
 await refreshMarkets();
 if (MOCK) mockStart();
