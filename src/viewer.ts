@@ -1,8 +1,8 @@
 /**
  * «Polymarket Live» v23 — терминал-просмотр (стакан + лента + графики), как Tiger/cScalp, но для Polymarket.
- * ТОЛЬКО СМОТРИТ: ключей нет, ордеров нет, на торгового бота и старый терминал не влияет. Ставь отдельным сервисом.
+ * Торговля: бумажная (в браузере, деньги не трогает) и РЕАЛ (только при DOM_LIVE=on + DOM_TOKEN + PRIVATE_KEY + FUNDER_ADDRESS и кнопке РЕАЛ).
  *
- * Запуск:        npx tsx src/viewer.ts            (нужны оба файла: viewer.ts и viewer.html — рядом)
+ * Запуск:        npx tsx src/viewer.ts            (нужны файлы viewer.ts, trade.ts, viewer.html — рядом)
  * Переменные:    PORT (Railway задаёт сам), DOM_TOKEN (если задан — открывать https://<домен>/?t=<токен>),
  *                DOM_MOCK=1 (выдуманные данные, чтобы посмотреть вид без Polymarket)
  *                по желанию: PM_API_KEY / PM_API_SECRET / PM_API_PASSPHRASE — настоящий Chainlink-поток Polymarket
@@ -19,6 +19,7 @@ import http from "node:http";
 import fs from "node:fs";
 import type { Socket } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
+import { createTrade } from "./trade.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const TOKEN = process.env.DOM_TOKEN ?? "";
@@ -103,10 +104,11 @@ interface Client {
   ws: WebSocket; key: string; pin: string; cur: Mkt | null; navSig: string; toks: Set<string>;
   q: Map<string, Map<number, number>>; snap: Set<string>; trades: any[][]; cq: Array<[number, number]>;
   seq: number; inflight: Array<[number, number]>; conf: boolean; confN: number; lastSend: number; lastCs: number; alive: boolean; coin: string;
+  evSince: number; liveSig: string; liveAt: number;
 }
 const clients = new Set<Client>();
 let sched = false;
-function kick(): void { if (sched) return; sched = true; setImmediate(() => { sched = false; flushAll(); }); }
+function kick(): void { if (sched) return; sched = true; setImmediate(() => { sched = false; flushAll(); trade.onBook(); }); }
 
 function emitDelta(tok: string, side: number, mills: number, size: number): void {
   for (const c of clients) {
@@ -433,6 +435,40 @@ function clStatus(coin: string): [string, number] {
   return [MOCK ? "тест" : viaCb ? "Coinbase USD (замена Chainlink)" : clMode || "—", s.at ? Date.now() - s.at : -1];
 }
 
+// ───────────────────────── торговля ─────────────────────────
+const bestCents = (tok: string): { bb: number | null; ba: number | null } => {
+  const lb = books.get(tok);
+  if (!lb) return { bb: null, ba: null };
+  const b = topMills(lb.bids, true), a = topMills(lb.asks, false);
+  return { bb: b === null ? null : Math.min(99, Math.max(1, Math.floor(b / 10))), ba: a === null ? null : Math.min(99, Math.max(1, Math.ceil(a / 10))) };
+};
+const trade = createTrade({
+  MOCK, CLOB, WS_BASE: WS_URL.replace(/\/ws\/market$/, ""),
+  mkOf: (key, slug) => (slug ? mktAll.get(slug) : pick(key, "", Date.now()).mk) ?? undefined,
+  bySlug: (slug) => mktAll.get(slug),
+  allMkts: () => mktAll.values(),
+  snap: (tok) => {
+    const lb = books.get(tok);
+    if (!lb || !lb.seeded || lb.bad) return undefined;
+    const b = topMills(lb.bids, true), a = topMills(lb.asks, false);
+    return { bid: b === null ? null : b / 1000, ask: a === null ? null : a / 1000, ageMs: Date.now() - Math.max(lb.lastEv, lb.vAt) };
+  },
+  bestC: bestCents,
+  bids: (tok) => books.get(tok)?.bids,
+  isBad: (tok) => !!books.get(tok)?.bad,
+  ensure: async (tok) => {
+    const lb = books.get(tok);
+    if (MOCK && lb?.seeded) return;
+    if (!lb || !lb.seeded || lb.bad) {
+      await verifyBook(tok);
+      const l2 = books.get(tok);
+      if (!l2 || !l2.seeded) throw new Error("нет стакана по этому токену — подожди секунду");
+      if (l2.bad) throw new Error("стакан недостоверен: данные потока расходятся с биржей. Ордер НЕ отправлен, повтори через секунду");
+    }
+  },
+  onCreds: (cr) => { if (!(PM_KEY && PM_SECRET && PM_PASS)) { PM_KEY = cr.key; PM_SECRET = cr.secret; PM_PASS = cr.passphrase; clForceRtds = false; console.log("[v23] Chainlink: беру API-ключи от торгового доступа"); try { clSock?.close(); } catch { /* */ } } },
+});
+
 // ───────────────────────── отправка в браузер ─────────────────────────
 let loopLag = 0, loopMax = 0, loopAt = Date.now();
 setInterval(() => { const n = Date.now(); loopMax = Math.max(loopMax, n - loopAt - 50); loopAt = n; }, 50);
@@ -494,17 +530,34 @@ function flushClient(c: Client, now: number): void {
 }
 function flushAll(): void { const now = Date.now(); for (const c of clients) { try { flushClient(c, now); } catch (e) { console.log("[v23] ошибка отправки:", (e as Error).message); } } }
 setInterval(flushAll, 5);
+setInterval(() => { // состояние торговли: позиции, лимитки, отложки, тейк/стоп, баланс, события — только когда изменилось (и раз в секунду для пульса)
+  const now = Date.now();
+  for (const c of clients) {
+    if (!c.cur || c.ws.readyState !== WebSocket.OPEN) continue;
+    const j = trade.liveFor(c.cur, c.evSince < 0 ? 1e12 : c.evSince);
+    if (c.evSince < 0) c.evSince = j.evMax;
+    const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs, j.eq, j.on, j.err, j.real, j.rl]);
+    if (sig === c.liveSig && now - c.liveAt < 1000) continue;
+    c.liveSig = sig; c.liveAt = now; c.evSince = j.evMax;
+    send(c, { t: "live", ...j });
+  }
+}, 50);
 setInterval(() => { for (const c of clients) if (c.cur) wsKick(c.cur); }, 250);
 
 function addClient(sock: WebSocket): void {
-  const c: Client = { ws: sock, key: "BTC|5", pin: "", cur: null, navSig: "", toks: new Set(), q: new Map(), snap: new Set(), trades: [], cq: [], seq: 0, inflight: [], conf: false, confN: 0, lastSend: 0, lastCs: 0, alive: true, coin: "" };
+  const c: Client = { ws: sock, key: "BTC|5", pin: "", cur: null, navSig: "", toks: new Set(), q: new Map(), snap: new Set(), trades: [], cq: [], seq: 0, inflight: [], conf: false, confN: 0, lastSend: 0, lastCs: 0, alive: true, coin: "", evSince: -1, liveSig: "", liveAt: 0 };
   clients.add(c);
   sock.on("pong", () => { c.alive = true; });
   sock.on("message", (d) => {
     let m: any;
     try { m = JSON.parse(d.toString()); } catch { return; }
     if (m.t === "a") { const n = Number(m.n); while (c.inflight.length && c.inflight[0][0] <= n) c.inflight.shift(); }
-    else if (m.t === "ping") send(c, { t: "pong", p: m.p, ts: Date.now() });
+    else if (m.t === "ping") { trade.touch(); send(c, { t: "pong", p: m.p, ts: Date.now() }); }
+    else if (m.t === "hist") send(c, { t: "hist", h: trade.histOut() });
+    else if (m.t === "arm" || m.t === "order" || m.t === "cancel" || m.t === "tpsl" || m.t === "pend") {
+      const id = m.id;
+      void trade.handle(m.t, m).then((r) => { send(c, { t: "res", id, ...r }); }).catch((e: Error) => { send(c, { t: "res", id, ok: false, err: e.message }); });
+    }
     else if (m.t === "sub") {
       const key = String(m.key ?? ""), [co, w] = key.split("|");
       if (COINS.some((x) => x.short === co) && (w === "5" || w === "15")) { c.key = key; c.pin = String(m.pin ?? ""); c.cur = null; }
@@ -602,7 +655,7 @@ srv.listen(PORT, "0.0.0.0", () => console.log(`[v23] Polymarket Live на пор
 
 await refreshMarkets();
 if (MOCK) mockStart();
-connectWs(); connectCl(); connectCb();
+connectWs(); connectCl(); connectCb(); void trade.init();
 console.log(`[v23] окон в списке: ${mktAll.size}`);
 setInterval(() => { void refreshMarkets().then(() => connectWs()); }, 10_000);
 setInterval(connectWs, 500);
