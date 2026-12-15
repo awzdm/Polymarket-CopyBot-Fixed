@@ -188,7 +188,7 @@ function aggBook(tok: string): { b: Lvl[]; a: Lvl[] } | null {
     return [...o].map(([c, s]) => [c, Math.round(s)] as Lvl).sort((x, y) => (bid ? y[0] - x[0] : x[0] - y[0]));
   };
   const b = agg(lb.bids, true), a = agg(lb.asks, false);
-  if (b.length && a.length && b[0][0] >= a[0][0]) { resyncN++; lb.snap = false; lb.seedAt = 0; } // стакан «перекрещен» = пропустили дельту, пересобираем
+  if (b.length && a.length && b[0][0] >= a[0][0] && Date.now() - ((lb as any).xAt ?? 0) > 1000) { (lb as any).xAt = Date.now(); resyncN++; lb.snap = false; lb.seedAt = 0; } // стакан «перекрещен» = пропустили дельту, пересобираем
   return { b, a };
 }
 
@@ -1471,7 +1471,7 @@ function addTrades(list,hist){
 var RAW={};
 // ───── прямой стакан: браузер берёт картинку у Polymarket сам, как сайт. Только для экрана; ордера, стопы и отложки идут через сервер, как раньше ─────
 var DB={ws:null,key:"",ids:null,bk:{},cur:{},at:0,prev:0,prevTs:0,opened:0,tried:0,ping:null,timer:null,active:false,resync:0,on:true};
-try{DB.on=localStorage.getItem("direct1")!=="0"}catch(e){}
+try{DB.on=localStorage.getItem("direct1")==="1"}catch(e){}
 function directStop(){
   if(DB.ws){DB.ws.onopen=DB.ws.onmessage=DB.ws.onclose=DB.ws.onerror=null;try{DB.ws.close()}catch(e){}}
   clearInterval(DB.ping);clearTimeout(DB.timer);DB.ws=null;DB.timer=null;DB.key="";DB.bk={};DB.cur={};DB.at=0;DB.prev=0;DB.prevTs=0;
