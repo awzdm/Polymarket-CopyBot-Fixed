@@ -97,6 +97,11 @@ el("bLog").onclick=function(){
 // ───── состояние ─────
 var M=null,NAV=null,STATUS="подключаюсь…",SK=0,SKT=0;
 var PREVARR=0,PREVTS=0,LASTCONF=0,LASTRS=null,FRZ=0,PING=null,PJ=0,PINGS=[],H=[0,0,0,0,0,0,0],CS=["—",-1],lastFrame=performance.now(),stallAt=0,stallMs=0,FPS=60;
+// v23.1: после возврата на вкладку/окно браузер выдаёт огромный «кадр» — это не фриз, такие паузы не считаем
+var HID=0;
+document.addEventListener("visibilitychange",function(){HID=performance.now()});
+window.addEventListener("focus",function(){HID=performance.now()});
+window.addEventListener("blur",function(){HID=performance.now()});
 function mkV(c){return{c:el(c),bk:{b:new Map(),a:new Map()},dirty:true,have:false,bid:new Float64Array(101),ask:new Float64Array(101),dbid:new Float64Array(101),dask:new Float64Array(101),bb:0,ba:100,cen:50,tgt:50,maxS:30,maxP:10,med:1,t1:60,t2:132,dsince:{},B:[],prof:{},fl:{},lt:null}}
 var V=[mkV("cUp"),mkV("cDn")];
 var P=0,spd=60,ARR=[];
@@ -169,9 +174,9 @@ function onMsg(raw){
   if(m.t==="pong"){PING=Math.round(now-m.p);PINGS.push(PING);if(PINGS.length>20)PINGS.shift();var mn=Math.min.apply(null,PINGS),mx=Math.max.apply(null,PINGS);PJ=mx-mn;return}
   if(m.t==="cl"){CL.t=m.h;CL.coin=m.coin;return}
   if(m.n===undefined)return;
-  // пауза между сообщениями: кто виноват
+  // пауза между сообщениями: кто виноват (паузы сразу после возврата на вкладку не считаем)
   var gap=PREVARR?now-PREVARR:0,sgap=PREVTS?m.ts-PREVTS:0,h=m.h||H;
-  if(gap>300&&document.visibilityState==="visible"){
+  if(gap>300&&document.visibilityState==="visible"&&now-HID>1500){
     var why;
     if(now-stallAt<1500)why="БРАУЗЕР/КОМП (кадр завис на "+Math.round(stallMs)+" мс)";
     else if(h[5]>LASTCONF)why="СЕТЬ (канал встал, сервер не копил очередь и прислал свежее состояние)";
@@ -190,7 +195,7 @@ function onMsg(raw){
   if(m.d)applyD(m.d);
   if(m.tr)addTrades(m.tr,false);
   if(m.c){for(i=0;i<m.c.length;i++){var l=CL.t.length?CL.t[CL.t.length-1][0]:0;if(m.c[i][0]>=l)CL.t.push(m.c[i])}if(CL.t.length>30000)CL.t.splice(0,5000)}
-  ackN=m.n;if(!ackT)ackT=setTimeout(function(){ackT=0;wsend({t:"a",n:ackN})},0); // подтверждение: по нему сервер понимает, что канал жив
+  ackN=m.n;if(!ackT)ackT=setTimeout(function(){ackT=0;wsend({t:"a",n:ackN})},0); // подтверждение: по нему сервер меряет RTT и понимает, что канал жив
 }
 
 // ───── кнопки ─────
@@ -301,19 +306,20 @@ function drawBook(i,dt){
   // предупреждения
   var stale=performance.now()-PREVARR,msg="";
   if(WS&&WS.readyState!==1)msg="НЕТ СВЯЗИ С СЕРВЕРОМ";
-  else if(PREVARR&&stale>800)msg="НЕТ ДАННЫХ "+(stale/1000).toFixed(1)+" с (сеть)";
+  else if(PREVARR&&stale>1200)msg="НЕТ ДАННЫХ "+(stale/1000).toFixed(1)+" с (сеть)";
   else if(H[1+i])msg="стакан сверяется с биржей — не верь ценам";
   if(msg){ctx.fillStyle="rgba(224,49,75,.16)";ctx.fillRect(0,0,W,H2);ctx.fillStyle="#e0314b";ctx.fillRect(0,0,W,22);ctx.fillStyle="#fff";ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillText("⚠ "+msg,8,11)}
 }
 
 // ───── графики ─────
-var CL={t:[],coin:""},BN={c:[],px:null,ws:null,wsAt:0,gen:0,spotOk:false};
+var CL={t:[],coin:""},BN={c:[],px:null,ws:null,wsAt:0,gen:0,spotOk:false,mt:null};
 function connectBn(){
   var gen=++BN.gen;BN.c=[];BN.px=null;BN.wsAt=0;
+  if(BN.mt){clearInterval(BN.mt);BN.mt=null} // v23.1: не копим таймеры тестового режима
   if(BN.ws){try{BN.ws.onclose=null;BN.ws.close()}catch(e){}BN.ws=null}
   if(MOCK){var base={BTC:98000,ETH:3400,SOL:190,XRP:2.4,DOGE:0.2}[coin]||100,t0=Math.floor(Date.now()/60000)*60000,q=base;
     for(var i=240;i>=1;i--){var o=q,cc=o*(1+(Math.random()-0.5)*0.0012);BN.c.push({t:t0-i*60000,o:o,h:Math.max(o,cc)*(1+Math.random()*0.0004),l:Math.min(o,cc)*(1-Math.random()*0.0004),c:cc});q=cc}
-    BN.px=q;setInterval(function(){if(gen!==BN.gen)return;BN.px*=1+(Math.random()-0.5)*0.0003;BN.wsAt=Date.now();bnTick(Date.now(),BN.px)},90);return}
+    BN.px=q;BN.mt=setInterval(function(){if(gen!==BN.gen)return;BN.px*=1+(Math.random()-0.5)*0.0003;BN.wsAt=Date.now();bnTick(Date.now(),BN.px)},90);return}
   var sym=coin+"USDT";
   fetch("https://fapi.binance.com/fapi/v1/klines?symbol="+sym+"&interval=1m&limit=240").then(function(r){return r.json()}).then(function(rows){
     if(gen!==BN.gen)return;var h=rows.map(function(r){return{t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4]}}),lt=h.length?h[h.length-1].t:0;
@@ -375,7 +381,7 @@ function drawChart(kind){
 // ───── кадр и шапка ─────
 function frame(now){
   var gapF=now-lastFrame;
-  if(gapF>300&&document.visibilityState==="visible"){stallAt=performance.now();stallMs=gapF}
+  if(gapF>300&&document.visibilityState==="visible"&&performance.now()-HID>1500){stallAt=performance.now();stallMs=gapF}
   FPS+=(1000/Math.max(1,gapF)-FPS)*0.05;
   var dt=Math.min(120,Math.max(1,gapF));lastFrame=now;
   while(ARR.length&&now-ARR[0]>2000)ARR.shift();
@@ -446,7 +452,7 @@ el("bSnd").onclick=function(){SND=!SND;try{localStorage.setItem("v23snd",SND?"1"
 function unsafeI(i){
   var now=performance.now();
   if(WS&&WS.readyState!==1)return "нет связи с сервером";
-  if(PREVARR&&now-PREVARR>1200)return "нет свежих данных ("+((now-PREVARR)/1000).toFixed(1)+" с)";
+  if(PREVARR&&now-PREVARR>1500)return "нет свежих данных ("+((now-PREVARR)/1000).toFixed(1)+" с)";
   if(H[1+i])return "стакан недостоверен, сверяю с биржей";
   return "";
 }
@@ -479,7 +485,7 @@ el("bReal").onclick=function(){
   if(Date.now()>armConf){armConf=Date.now()+4000;toast("Нажми ещё раз за 4 секунды — включится торговля НАСТОЯЩИМИ деньгами");return}
   rq("arm",{on:true},function(r){toast(r.ok?"РЕАЛ ВКЛЮЧЁН":"⛔ "+r.err)});
 };
-setInterval(function(){if(REAL||el("stats")&&el("stats").style.display==="block")wsend({t:"hist"})},3000);
+setInterval(function(){if(REAL)wsend({t:"hist"})},3000);
 
 // ───── заявки: реал уходит на сервер ─────
 function realOrder(tok,side,kind,n,q,topup,exit){
@@ -790,5 +796,5 @@ function drawTrade(ctx,i,v,W,H2,fs,phase){
 
 buildFoot();updReal();
 drawBtns();connect();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
-log("— открыта v23 (торговля)"+(MOCK?" (тест)":""));
+log("— открыта v23.1 (торговля)"+(MOCK?" (тест)":""));
 </script></body></html>
