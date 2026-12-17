@@ -953,7 +953,8 @@ body.embed #menu #bHelp,body.embed #menu .seg .mut,body.embed #menu #theme{displ
 body.embed #bar{gap:6px;padding:4px 6px}body.embed #kpi{gap:14px}body.embed #bar .btn{padding:3px 6px}
 body.emb2 #kFin,body.emb2 #kDep,body.emb2 #bReal{display:none}
 .chase{display:flex;align-items:center;gap:3px;padding:0 6px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
-.chase:has(#chk:checked){border-color:var(--acc);color:var(--acc)}.chase input[type=number]{width:34px;background:var(--bg);color:inherit;border:0;font:inherit}
+.chase:has(#chk:checked){border-color:var(--acc);color:var(--acc)}
+.chase:has(#atk:checked){border-color:var(--acc);color:var(--acc)}.chase input[type=number]{width:34px;background:var(--bg);color:inherit;border:0;font:inherit}
 body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
 </style></head><body>
 <div class="top">
@@ -1332,6 +1333,46 @@ function paperSettle(S){
   if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
 }
 function chaseOn(){try{return localStorage.getItem("chase1")==="1"}catch(e){return false}}
+var AUTO={on:false,tp:10,sl:10},AUTOF={};
+try{var az0=JSON.parse(localStorage.getItem("autotpsl1")||"null");if(az0)AUTO={on:!!az0.on,tp:Number(az0.tp)||0,sl:Number(az0.sl)||0}}catch(e){}
+function autoSave(){try{localStorage.setItem("autotpsl1",JSON.stringify(AUTO))}catch(e){}}
+function autoKey(t){return (REAL?"r":"p")+coin+"|"+win+"|"+(M?M.slug:"")+"|"+t}
+function autoMark(){
+  var S=PS();if(!S||!M)return;
+  ["Up","Down"].forEach(function(t){var p=S.pos[t];if(p&&p.n>0)AUTOF[autoKey(t)]={ok:1}})
+}
+function autoTpSl(){
+  if(!AUTO.on||!M)return;
+  var S=PS();if(!S)return;
+  ["Up","Down"].forEach(function(t){
+    var p=S.pos[t],v=V[t],fk=autoKey(t),f=AUTOF[fk];
+    if(!p||p.n<=0){delete AUTOF[fk];return}
+    if(!v.have||(f&&(f.ok||f.next>Date.now()||f.tries>=5)))return;
+    var cur=REAL?LIVE.tpsl[t]:S.tpsl[t];
+    if(cur&&(cur.tp||cur.sl)){AUTOF[fk]={ok:1};return}
+    var tp=AUTO.tp>0?Math.min(99,Math.round(p.avg+AUTO.tp)):null;
+    var sl=AUTO.sl>0?Math.max(1,Math.round(p.avg-AUTO.sl)):null;
+    if(tp!==null&&tp<=v.bb)tp=null;
+    if(sl!==null&&sl>=v.bb)sl=v.bb-1;
+    if(sl!==null&&sl<1)sl=null;
+    if(tp===null&&sl===null){AUTOF[fk]={ok:1};return}
+    var msg=(tp!==null?"ТП "+tp+"¢":"")+(tp!==null&&sl!==null?" · ":"")+(sl!==null?"СТОП "+sl+"¢":"");
+    if(!REAL){
+      S.tpsl[t].tp=tp;S.tpsl[t].sl=sl;psave();AUTOF[fk]={ok:1};toast("Авто "+t+": "+msg);return;
+    }
+    var ft=(f&&f.tries)||0;AUTOF[fk]={ok:0,tries:ft+1,next:Date.now()+1500};
+    var key=coin+"|"+win,slug=M.slug,bad="";
+    var send=function(kind,q,done){
+      if(q===null){done();return}
+      rpost("/api/tpsl",{key:key,slug:slug,tok:t,kind:kind,q:q},function(r){if(!r.ok)bad=r.err;done()});
+    };
+    send("tp",tp,function(){send("sl",sl,function(){
+      if(bad){toast("⛔ Авто ТП/СТОП: "+bad);beep("err")}
+      else{AUTOF[fk]={ok:1};toast("Авто "+t+": "+msg)}
+      pollLive();
+    })});
+  });
+}
 function chaseCap(){return 0} // без потолка: догоняем, пока не нальют
 function chaseBuy(tok,n){
   if(REAL){rpost("/api/order",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,side:"BUY",kind:"chase",n:n,cap:chaseCap()},function(r){toast(r.ok?r.msg:"⛔ "+r.err);if(!r.ok)beep("err");pollLive()});return}
@@ -1804,7 +1845,7 @@ function frame(now){
   var target=mode==="tape"?Math.min(520,45+rateG*38):30;
   spd+=(target-spd)*(1-Math.exp(-dt/300));
   P+=spd*dt/1000;
-  paperTpSl();paperPend();paperChase();draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
+  autoTpSl();paperTpSl();paperPend();paperChase();draw("Up",dt);draw("Down",dt);drawChart("cl",dt);drawChart("bn",dt);
   requestAnimationFrame(frame);
 }
 
@@ -2164,6 +2205,13 @@ function ui(){
   cl.innerHTML='<input type="checkbox" id="chk"> в спред';right.appendChild(cl);
   var sync=function(){el("chk").checked=chaseOn();};sync();window.addEventListener("storage",sync);
   el("chk").onchange=function(){try{localStorage.setItem("chase1",this.checked?"1":"0")}catch(e){}this.blur()};
+  var al=document.createElement("label");al.className="chase";al.title="При входе в позицию сам ставит тейк и стоп: на сколько центов выше / ниже цены входа. 0 = не ставить этот уровень";
+  al.innerHTML='<input type="checkbox" id="atk"> авто ТП<input type="number" id="atp" min="0" max="98" step="1"> СЛ<input type="number" id="asl" min="0" max="98" step="1">';
+  right.appendChild(al);
+  el("atk").checked=AUTO.on;el("atp").value=AUTO.tp;el("asl").value=AUTO.sl;
+  el("atk").onchange=function(){AUTO.on=this.checked;if(AUTO.on)autoMark();autoSave();this.blur()};
+  el("atp").oninput=function(){AUTO.tp=Math.max(0,Number(this.value)||0);autoSave()};
+  el("asl").oninput=function(){AUTO.sl=Math.max(0,Number(this.value)||0);autoSave()};
   
   var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
   el("bPrev").textContent="◀";el("bNext").textContent="▶";
