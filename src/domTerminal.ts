@@ -1004,7 +1004,7 @@ if(EMB){coin=qs.get("coin")||coin;document.body.classList.add("embed","emb"+EMB)
 var sv0="BTC";try{sv0=JSON.parse(localStorage.getItem("domSel")||"{}").coin||"BTC"}catch(e){}
 var PC={};
 function palette(){
-  var light=document.documentElement.classList.contains("light"),tg=(pal==="tiger"),key=(light?"L":"D")+(tg?"T":"G");
+  var light=document.documentElement.classList.contains("light"),tg=(pal==="tiger"),cs=(pal==="cs"),key=(light?"L":"D")+pal;
   if(PC[key])return PC[key];
   var C={};
   C.buy=tg?(light?"40,110,190":"74,150,220"):(light?"13,138,82":"36,200,125");
@@ -1019,6 +1019,14 @@ function palette(){
     C.lab="27,36,48";C.ltBg="#555c63";C.ltTx="#ffffff";C.sp="#a87800";
   }
   C.bar="#b9692a";C.bar1="#ff9a2e";C.bar2="#b53df0";C.cyan="#19d3e6";C.rose="#ff9db0";C.hov=light?"rgba(0,0,0,.08)":"rgba(255,255,255,.10)";
+  if(cs){ // палитра «как на скрине»: цвета сняты пикселями со скриншота
+    C.bg="#fffeff";C.grid="rgba(0,0,0,.07)";C.grid2="rgba(0,0,0,.16)";C.tx="#241010";C.mut="#7a8794";
+    C.askBand="#fee1e3";C.askBest="#f6aebf";C.bidBand="#9fff9b";C.bidBest="#95c094";C.spr="#fffeff";
+    C.buy="101,186,96";C.sell="231,76,101";C.bar="#eaa933";
+    C.zt=["#24100f","#002a00"];C.sizeT="#24100f";C.priceT="#24100f";
+    C.bst=["#4fa34c","#dd2653"];C.btx=["#003000","#450000"];
+    C.lab="27,36,48";C.ltBg="#9aa4ad";C.ltTx="#14181d";C.sp="#a87800";C.hov="rgba(0,0,0,.08)";
+  }
   C.pbuy="rgba("+C.buy+",.6)";C.psell="rgba("+C.sell+",.6)";
   PC[key]=C;return C;
 }
@@ -1052,7 +1060,7 @@ function drawBtns(){
 function updBtns(){
   el("bAuto").className="btn"+(auto?" on":"");el("bAuto").textContent="⌖ автоцентр: "+(auto?"вкл":"выкл");
   el("bMode").textContent="скорость: "+(mode==="tape"?"лента":"время");
-  el("bPal").textContent="палитра: "+(pal==="tiger"?"синий/красный":"зелёный/красный");
+  el("bPal").textContent="палитра: "+(pal==="tiger"?"синий/красный":(pal==="cs"?"как на скрине":"зелёный/красный"));
   el("bProf").className="btn"+(showProf?" on":"");el("bProf").textContent="кластеры: "+(showProf?"вкл":"выкл");
   el("bDens").textContent="плотность ×"+dmult;
 }
@@ -1071,7 +1079,7 @@ function recenter(){auto=true;["Up","Down"].forEach(function(t){var v=V[t];if(v.
 el("theme").onclick=function(){document.documentElement.classList.toggle("light");applyPal();save();tapeDirty=true};
 el("bAuto").onclick=function(){if(auto){auto=false;updBtns()}else recenter()};
 el("bMode").onclick=function(){mode=mode==="tape"?"time":"tape";save();updBtns()};
-el("bPal").onclick=function(){pal=pal==="tiger"?"green":"tiger";applyPal();save();updBtns();tapeDirty=true};
+el("bPal").onclick=function(){pal=pal==="tiger"?"green":(pal==="green"?"cs":"tiger");applyPal();save();updBtns();tapeDirty=true};
 el("bProf").onclick=function(){showProf=!showProf;save();updBtns()};
 el("bDens").onclick=function(){var i=DMULTS.indexOf(dmult);dmult=DMULTS[(i+1)%DMULTS.length];["Up","Down"].forEach(function(t){dens(V[t])});save();updBtns()};
 el("bPlus").onclick=function(){bscale=Math.min(3,bscale*1.2);save()};
@@ -1705,6 +1713,7 @@ function draw(tok,dt){
   for(q=qHi;q>=qLo;q--){
     y=H/2-(q-v.cen)*RH;top=y-RH/2;
     // вспышка там, где только что прошла сделка
+    var ztx=C.zt?(q>=v.ba?C.zt[0]:(q<=v.bb?C.zt[1]:C.sizeT)):null;
     var f=FL[tok][q];
     if(f){var fa=1-(nowMs-f.t)/500;if(fa>0){ctx.fillStyle="rgba("+(f.side==="BUY"?C.buy:C.sell)+","+(0.5*fa)+")";ctx.fillRect(vx0,top,W-vx0,RH)}else delete FL[tok][q]}
     // профиль: куплено / продано на цене за окно
@@ -1722,11 +1731,11 @@ function draw(tok,dt){
       ctx.fillStyle=trr===2?C.bar2:(trr===1?C.bar1:C.bar);ctx.fillRect(vx0,top+1,bwv,RH-2);
       if(trr>=1){ctx.fillStyle="rgba(255,255,255,.22)";ctx.fillRect(vx0,top+1,bwv,2)}
     }
-    if(ts>0){ctx.fillStyle=C.sizeT;ctx.font=(trr>=1?"bold ":"")+fs+"px "+FAM;ctx.textAlign="left";ctx.fillText(k(ts),vx0+4,y);ctx.font=fs+"px "+FAM}
+    if(ts>0){ctx.fillStyle=ztx||C.sizeT;ctx.font=(trr>=1?"bold ":"")+fs+"px "+FAM;ctx.textAlign="left";ctx.fillText(k(ts),vx0+4,y);ctx.font=fs+"px "+FAM}
     // цена
     var isA=q===v.ba,isB=q===v.bb,lt=LT[tok],isL=lt&&lt.q===q;
     if(isL){ctx.fillStyle=C.ltBg;ctx.fillRect(prx+1,top,PRW-1,RH-1)}
-    ctx.fillStyle=isL?C.ltTx:C.priceT;ctx.font=((isA||isB||isL)?"bold ":"")+fs+"px "+FAM;ctx.textAlign="right";ctx.fillText(String(q),prx+PRW-6,y);ctx.font=fs+"px "+FAM;
+    ctx.fillStyle=isL?C.ltTx:(ztx||C.priceT);ctx.font=((isA||isB||isL)?"bold ":"")+fs+"px "+FAM;ctx.textAlign="right";ctx.fillText(String(q),prx+PRW-6,y);ctx.font=fs+"px "+FAM;
     if(isL){var la=1-(nowMs-lt.t)/1500;if(la>0){ctx.fillStyle="rgba("+(lt.side==="BUY"?C.buy:C.sell)+","+la+")";ctx.beginPath();ctx.arc(prx+6,y,3,0,6.2832);ctx.fill()}}
   }
   // наведение мыши
@@ -1804,8 +1813,8 @@ function draw(tok,dt){
     ctx.beginPath();
     if(fresh)rrect(ctx,bx-b.r,by-b.r,2*b.r,2*b.r,3);else ctx.arc(bx,by,b.r,0,6.2832);
     ctx.fillStyle="rgba("+col+","+(0.8*al)+")";ctx.fill();
-    ctx.lineWidth=1.2;ctx.strokeStyle="rgba(255,255,255,"+(0.55*al)+")";ctx.stroke();
-    if(b.r>=8){ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle="rgba(255,255,255,"+al+")";ctx.textAlign="center";ctx.fillText(k(b.sz),bx,by+0.5);ctx.font=fs+"px "+FAM}
+    ctx.lineWidth=1.2;ctx.strokeStyle=C.bst?(b.side==="BUY"?C.bst[0]:C.bst[1]):"rgba(255,255,255,"+(0.55*al)+")";ctx.stroke();
+    if(b.r>=8){ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle=C.btx?(b.side==="BUY"?C.btx[0]:C.btx[1]):"rgba(255,255,255,"+al+")";ctx.textAlign="center";ctx.fillText(k(b.sz),bx,by+0.5);ctx.font=fs+"px "+FAM}
   }
 
   // панель слева сверху: продано / куплено за окно, дельта, время до конца
