@@ -1860,7 +1860,7 @@ function finUI(){
   var rl0=REAL?LIVE.real:PAPER.real;el("fReal").innerHTML=(REAL?'РЕАЛ ':'бумага ')+'реал <b class="'+(rl0>=0?'pos':'neg')+'">'+money(rl0)+'</b>';
   el("fUn").innerHTML='нереал <b class="'+(un>=0?'pos':'neg')+'">'+money(un)+'</b>';
   el("fStat").textContent=(REAL&&EQ0!==null&&typeof LIVE.eq==="number"?"ПО ДЕПУ "+money(LIVE.eq-EQ0)+" · ":"")+"закрытий "+cl+" · винрейт "+(cl?Math.round(w/cl*100):0)+"% · средняя "+(cl?money(sum/cl):"$0.00")+" · лучшая "+money(best)+" · худшая "+money(worst);
-  el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";
+  el("finReset").textContent=Date.now()<resetArm?"точно обнулить?":"обнулить";var kl=el("kFinL");if(kl)kl.textContent=Date.now()<resetArm?"точно? ⟲":"финрез ⟲";
 }
 el("finReset").onclick=function(){
   if(Date.now()<resetArm){PAPER.real=0;PAPER.log=[];resetArm=0;RSTART=Date.now();try{localStorage.setItem("rstart1",RSTART)}catch(e){}LIVE.real=0;if(typeof LIVE.eq==="number"){EQ0=LIVE.eq;try{localStorage.setItem("eq0",EQ0)}catch(e){}}jDirty=true;psave();toast("Финрез обнулён")}
@@ -2196,7 +2196,7 @@ function ui(){
   var bar=mk("bar"),mid=mk("kpi"),right=mk("acts"),menu=mk("menu");
   top.parentNode.insertBefore(bar,top);document.body.appendChild(menu);bar.appendChild(mid);bar.appendChild(right); // сначала в документ, иначе el() не находит
   var k1=mk("kFin","kpi"),k2=mk("kDep","kpi"),k3=mk("kTime","kpi");
-  k1.innerHTML="<small>финрез</small>";k1.appendChild(el("fTot"));
+  k1.innerHTML='<small id="kFinL" style="cursor:pointer" title="клик два раза подряд — обнулить финрез">финрез ⟲</small>';k1.appendChild(el("fTot"));el("kFinL").onclick=function(){el("finReset").onclick()};
   k2.innerHTML="<small>деп</small>";k2.appendChild(el("bal"));
   k3.innerHTML='<small id="tmrL">до конца</small><b id="tmr">—</b>';
   mid.appendChild(k1);mid.appendChild(k2);mid.appendChild(k3);
