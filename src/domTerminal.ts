@@ -2196,7 +2196,7 @@ function ui(){
   var bar=mk("bar"),mid=mk("kpi"),right=mk("acts"),menu=mk("menu");
   top.parentNode.insertBefore(bar,top);document.body.appendChild(menu);bar.appendChild(mid);bar.appendChild(right); // сначала в документ, иначе el() не находит
   var k1=mk("kFin","kpi"),k2=mk("kDep","kpi"),k3=mk("kTime","kpi");
-  k1.innerHTML='<small id="kFinL" style="cursor:pointer" title="клик два раза подряд — обнулить финрез">финрез ⟲</small>';k1.appendChild(el("fTot"));el("kFinL").onclick=function(){el("finReset").onclick()};
+  k1.innerHTML='<small id="kFinL" style="cursor:pointer" title="клик два раза подряд — обнулить финрез">финрез ⟲</small>';k1.appendChild(el("fTot"));k1.firstChild.onclick=function(){el("finReset").onclick()};
   k2.innerHTML="<small>деп</small>";k2.appendChild(el("bal"));
   k3.innerHTML='<small id="tmrL">до конца</small><b id="tmr">—</b>';
   mid.appendChild(k1);mid.appendChild(k2);mid.appendChild(k3);
