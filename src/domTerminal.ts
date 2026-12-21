@@ -20,6 +20,7 @@
  *   • Колесо мыши — листать цены, пробел или двойной клик — вернуть центр.
  */
 import http from "node:http";
+import fs from "node:fs";
 import diag from "node:diagnostics_channel";
 import WebSocket from "ws";
 import { discoverCryptoUpDownMarkets, type CryptoUpDownMarket, type TimeframeSpec } from "./cryptoMarketDiscovery.js";
@@ -2234,6 +2235,77 @@ function ui(){
 logLine("— открыта версия v21"+(EMB?" (половина "+coin+")":""));
 function updDirect(){var b=el("bDirect");b.textContent="прямой стакан: "+(DB.on?"вкл":"выкл");b.className="btn"+(DB.on?" on":"")}
 el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1",DB.on?"1":"0")}catch(e){}updDirect();connect()};updDirect();
+// ───── риск, таймер, скрытие, очистка статы ─────
+(function(){
+  function get(k,d){try{var v=localStorage.getItem(k);return v===null?d:v}catch(e){return d}}
+  function set(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+  var R={loss:3,min:120,until:0},HIDE=get("hide1","0")==="1",fired={},STS=Number(get("ststart1","0"))||0,armClr=0;
+  function until(){return REAL?R.until:Number(get("riskP","0"))||0}
+  function blocked(){var l=until()-Date.now();if(l<=0)return false;toast("⛔ Торговля закрыта ещё "+Math.ceil(l/60000)+" мин");beep("err");return true}
+  function opens(t,side){var S=PS(),n=S?S.pos[t].n:0;return side==="BUY"?n>=0:n<=0}
+
+  var oLive=applyLive;applyLive=function(j){if(j.risk)R=j.risk;oLive(j)};
+  var oFill=applyFill;applyFill=function(S,tok,side,p,n,kind){
+    var a=S.pos[tok].rlp||0,b=S.rl[tok];oFill(S,tok,side,p,n,kind);
+    var real=S.rl[tok]-b,total=a+real;
+    if(R.loss>0&&real<0&&total<=-R.loss+1e-9&&Date.now()>=Number(get("riskP","0"))){
+      set("riskP",Date.now()+R.min*60000);
+      toast("СТОП ПО РИСКУ (бумага): "+money(total));beep("sl");
+      setTimeout(function(){for(var k0 in PAPER.keys){var q=PAPER.keys[k0];q.orders=(q.orders||[]).filter(function(o){return o.side!=="BUY"});q.pend=[]}psave()},0);
+    }
+  };
+  var oM=mktOrder;mktOrder=function(t,side,n){if(!REAL&&opens(t,side)&&blocked())return 0;return oM(t,side,n)};
+  var oL=placeLimit;placeLimit=function(t,side,q,n){if(!REAL&&opens(t,side)&&blocked())return;oL(t,side,q,n)};
+  var oP=setPend;setPend=function(t,q){if(!REAL&&blocked())return;oP(t,q)};
+  var oC=chaseBuy;chaseBuy=function(t,n){if(!REAL&&blocked())return;oC(t,n)};
+
+  var css=document.createElement("style");
+  css.textContent="body.hidepnl #fTot,body.hidepnl #bal,body.hidepnl #fReal,body.hidepnl #fUn,body.hidepnl #fStat,body.hidepnl #stInfo,body.hidepnl #stC,body.hidepnl #stat{filter:blur(9px)}#riskBar{display:none;position:fixed;left:50%;top:66px;transform:translateX(-50%);z-index:12;background:#e0314b;color:#fff;border-radius:8px;padding:6px 14px;font-weight:700;pointer-events:none;white-space:nowrap}#rk{width:100%;order:97}#rk input[type=text]{width:56px;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:2px 5px;font:inherit}body.flash{box-shadow:inset 0 0 0 6px #e0b341}";
+  document.head.appendChild(css);
+  var bar=document.createElement("div");bar.id="riskBar";document.body.appendChild(bar);
+  var box=document.createElement("div");box.id="rk";
+  box.innerHTML='<div class="frow">Блок при минусе $<input type="text" id="rkLoss"> на <input type="text" id="rkMin"> мин <span class="mut">(0 = выкл)</span></div><div class="frow"><label><input type="checkbox" id="tmOn"> сигнал, когда до конца окна</label> <input type="text" id="tmSec"> сек <span class="mut">(можно 60,10)</span></div>';
+  el("menu").appendChild(box);
+  el("tmOn").checked=get("tmOn","0")==="1";el("tmSec").value=get("tmSec","60");
+  el("tmOn").onchange=function(){set("tmOn",this.checked?"1":"0");beep("in")};
+  el("tmSec").onchange=function(){set("tmSec",this.value)};
+  el("rkLoss").onchange=el("rkMin").onchange=function(){
+    var loss=Number(el("rkLoss").value.replace(",",".")),min=Number(el("rkMin").value);
+    if(until()>Date.now()){toast("Во время блокировки настройки не меняются");return}
+    rpost("/api/risk",{loss:loss,min:min},function(r){if(r.ok){R.loss=loss;R.min=min;toast("Риск сохранён")}else toast("⛔ "+r.err)});
+  };
+
+  var eye=document.createElement("button");eye.className="btn";eye.title="скрыть деп и финрез";el("acts").appendChild(eye);
+  function showEye(){eye.textContent=HIDE?"🙈":"👁";document.body.classList.toggle("hidepnl",HIDE)}
+  eye.onclick=function(){HIDE=!HIDE;set("hide1",HIDE?"1":"0");showEye()};showEye();
+  var oFoot=footUI;footUI=function(){oFoot();if(HIDE)["posUp","posDown"].forEach(function(i){el(i).innerHTML=el(i).innerHTML.replace(/[+-]\$[\d.]+/g,"•••")})};
+
+  var oStats=drawStats;drawStats=function(){var all=RH1;RH1=all.filter(function(x){return x.t>=STS});oStats();RH1=all};
+  var clr=document.createElement("button");clr.className="btn";clr.textContent="🗑 очистить";
+  el("stX").parentNode.insertBefore(clr,el("stX"));
+  clr.onclick=function(){
+    if(Date.now()>armClr){armClr=Date.now()+3000;toast("Нажми ещё раз, чтобы очистить "+(stReal?"реал":"бумагу"));return}
+    armClr=0;
+    if(stReal){STS=RSTART=Date.now();set("ststart1",STS);set("rstart1",RSTART);LIVE.real=0;if(typeof LIVE.eq==="number"){EQ0=LIVE.eq;set("eq0",EQ0)}}
+    else{PAPER.log=[];PAPER.real=0;jDirty=true;psave()}
+    drawStats();toast("Очищено");
+  };
+
+  setInterval(function(){
+    ["rkLoss","rkMin"].forEach(function(i){var e=el(i);if(document.activeElement!==e)e.value=i==="rkLoss"?R.loss:R.min});
+    var l=Math.ceil((until()-Date.now())/1000);
+    bar.style.display=l>0?"block":"none";
+    if(l>0)bar.textContent="⛔ СТОП по риску: "+Math.floor(l/60)+":"+pad(l%60);
+    if(!el("tmOn").checked||!M||!NAV||NAV.state!=="live"||EMB===2)return;
+    var left=Math.ceil((M.closeMs-(Date.now()+skew))/1000);
+    el("tmSec").value.split(",").forEach(function(x){
+      var sec=Number(x),key=M.slug+"|"+sec;
+      if(!(sec>0)||fired[key]||left>sec||left<=Math.max(0,sec-5))return;
+      fired[key]=1;beep("tp");toast("⏰ До конца окна "+sec+" сек");
+      document.body.classList.add("flash");setTimeout(function(){document.body.classList.remove("flash")},1500);
+    });
+  },250);
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
@@ -2370,6 +2442,7 @@ function applyL(tokenId: string, side: "BUY" | "SELL", px: number, n: number): v
     if (Math.abs(p.n) < 1e-9) { p.n = 0; p.avg = 0; }
     if (rest > 1e-9) { p.n = sign * rest; p.avg = px; p.rlp = 0; }
   }
+  riskCheck(real, p.rlp ?? 0);
   if (Math.abs(p.n) < 0.01) { p.n = 0; p.avg = 0; p.rlp = 0; } // «пыль» меньше 0.01 акции считаем закрытой позицией
   lPos.set(tokenId, p);
   if (p.n === 0) lTrig.delete(tokenId);
@@ -2548,7 +2621,7 @@ function liveState(key: string, slug: string, since: number): any {
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
   const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir }));
-  return { eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { risk, eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -2587,6 +2660,7 @@ async function liveOrderRaw(b: any): Promise<any> {
   const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
   const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
   const side: "BUY" | "SELL" = b.side === "SELL" ? "SELL" : "BUY";
+  if (side === "BUY") riskGuard();
   const nRaw = Number(b.n);
   let n = Math.floor(nRaw);
   const sellAll = b.side === "SELL" && b.kind !== "lim"; // рыночная продажа: берём точное число акций (с дробной частью), иначе остаётся «хвост»
@@ -2747,7 +2821,7 @@ function otherBid(c: Chase): number | null {
 async function chaseStep(c: Chase): Promise<void> {
   if (c.busy || !chases.has(c.tokenId)) return;
   const mk = mktAll.get(c.slug);
-  const stop = c.dead || !armed || !mk || mk.m.closeTimeMs <= Date.now();
+  const stop = c.dead || Date.now() < risk.until || !armed || !mk || mk.m.closeTimeMs <= Date.now();
   const bk = aggBook(c.tokenId);
   const ask = bk && bk.a.length ? bk.a[0][0] : null;
   const bid = otherBid(c);
@@ -2790,6 +2864,7 @@ async function chaseStep(c: Chase): Promise<void> {
 function checkChases(): void { for (const c of chases.values()) void chaseStep(c); }
 setInterval(checkChases, 100);
 function startChase(b: any): any {
+  riskGuard();
   if (!clobSvc) throw new Error("реал не включён");
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
   const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
@@ -2853,6 +2928,7 @@ setInterval(() => {
   }
 }, 2000); // только подстраховка
 async function livePend(b: any): Promise<any> {
+  riskGuard();
   if (!clobSvc) throw new Error("реал не включён");
   if (!armed) throw new Error("реал выключен — нажми кнопку РЕАЛ");
   const mk = mkOf(String(b.key ?? ""), String(b.slug ?? ""));
@@ -2939,6 +3015,30 @@ function readBody(req: http.IncomingMessage): Promise<any> {
 }
 const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
 
+// ───── риск-менеджер ─────
+const RISK_FILE = process.env.DOM_RISK_FILE ?? "risk.json";
+const risk = { loss: Number(process.env.DOM_RISK_LOSS ?? "3"), min: Number(process.env.DOM_RISK_MIN ?? "120"), until: 0 };
+try { Object.assign(risk, JSON.parse(fs.readFileSync(RISK_FILE, "utf8"))); } catch { /* файла ещё нет */ }
+function riskSave(): void { try { fs.writeFileSync(RISK_FILE, JSON.stringify(risk)); } catch (e) { console.log("[dom] риск не сохранился:", (e as Error).message); } }
+function riskGuard(): void {
+  const left = risk.until - Date.now();
+  if (left > 0) throw new Error("РИСК-МЕНЕДЖЕР: торговля закрыта ещё " + Math.ceil(left / 60_000) + " мин");
+}
+function riskCheck(real: number, total: number): void {
+  if (!(risk.loss > 0) || real >= 0 || total > -risk.loss + 1e-9 || Date.now() < risk.until) return;
+  risk.until = Date.now() + risk.min * 60_000;
+  riskSave();
+  pushEv("sl", "СТОП ПО РИСКУ: минус $" + (-total).toFixed(2) + ", покупки закрыты на " + risk.min + " мин");
+  lPend.length = 0;
+  for (const c of chases.values()) c.dead = true;
+  // снимаем лимитки на покупку (и те, что ещё были в пути)
+  void Promise.allSettled([...inflight]).then(async () => {
+    const buys = lOrders.filter((o) => o.side === "BUY");
+    if (!buys.length) return;
+    try { await clobSvc.cancelOrders(buys.map((o) => o.id)); await reconcile(buys); }
+    catch { pushEv("err", "Лимитки на покупку не снялись, проверь руками"); }
+  });
+}
 const exiting = new Set<string>(); // токены, по которым выход уже летит
 const inflight = new Set<Promise<any>>(); // лимитки на покупку, которые сейчас в пути
 const srv = http.createServer(async (req, res) => {
@@ -2947,6 +3047,16 @@ const srv = http.createServer(async (req, res) => {
     if (TOKEN && url.searchParams.get("t") !== TOKEN && url.pathname !== "/health") {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("Нужна ссылка с ?t=<токен>");
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/risk") {
+      const b: any = await readBody(req).catch(() => null);
+      if (!b) { jsonOut(res, { ok: false, err: "плохой запрос" }); return; }
+      if (Date.now() < risk.until) { jsonOut(res, { ok: false, err: "во время блокировки настройки не меняются" }); return; }
+      risk.loss = Math.max(0, Number(b.loss) || 0);
+      risk.min = Math.max(1, Number(b.min) || 120);
+      riskSave();
+      jsonOut(res, { ok: true });
       return;
     }
     if (url.pathname === "/health") { res.writeHead(200); res.end("ok"); return; }
@@ -3016,7 +3126,7 @@ const srv = http.createServer(async (req, res) => {
       let since = Number(url.searchParams.get("since") ?? "0") || 0, last = "", at = 0;
       const iv = setInterval(() => {
         const j = liveState(key, slug, since);
-        const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs, j.eq]);
+        const sig = JSON.stringify([j.armed, j.pos, j.orders, j.pend, j.tpsl, j.bal, j.evMax, j.ordMs, j.eq, j.risk]);
         if (sig === last && Date.now() - at < 1000) return;
         last = sig; at = Date.now(); since = j.evMax;
         res.write("data: " + JSON.stringify(j) + "\n\n");
