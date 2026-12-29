@@ -2582,6 +2582,19 @@ function fpRow(ctx,tok,q,e,x,y,top,w,C){
   fb.title="правый клик — порог крупной сделки";
   fb.oncontextmenu=function(e){e.preventDefault();var n=Number(prompt("Крупная сделка от, шт:",FPBIG));if(n>0){FPBIG=n;put("fpbig",n);connect()}};
 })();
+// ───── ADDON-v24: цена-цель Polymarket ─────
+var PTB={slug:"",v:null};
+setInterval(function(){
+  if(!M)return;var sl=M.slug;if(PTB.slug!==sl){PTB.slug=sl;PTB.v=null}
+  if(PTB.v===null)fetch("/api/ptb?slug="+encodeURIComponent(sl)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){if(PTB.slug===sl&&j.ptb)PTB.v=j.ptb}).catch(function(){});
+},3000);
+setInterval(function(){
+  var sb=el("srcBar");if(!sb)return;var b=el("ptbBar");
+  if(!b){b=document.createElement("div");b.id="ptbBar";b.style.cssText="flex:none;margin-bottom:6px;padding:5px 10px;border:1px solid #ff9a2e;border-radius:8px;font-size:13px;white-space:nowrap;overflow:hidden";sb.parentNode.insertBefore(b,sb.nextSibling)}
+  var a=CH.cl,h='<span class="mut">Цена-цель Polymarket</span> <b>'+(PTB.v?fmtP(PTB.v,PTB.v):"ещё не опубликована")+"</b>";
+  if(PTB.v&&a.px){var d=a.px-PTB.v;h+=' · '+(a.src==="cb"?"Coinbase примерно ":"сейчас ")+'<b class="'+(d>=0?"pos":"neg")+'">'+(d>=0?"выше на ":"ниже на ")+fmtP(Math.abs(d),PTB.v)+"</b>"}
+  b.innerHTML=h;
+},500);
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
@@ -3300,6 +3313,28 @@ function readBody(req: http.IncomingMessage): Promise<any> {
 }
 const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
 
+// ───── цена-цель из открытого Gamma API (ключ не нужен) ─────
+const ptbMemo = new Map<string, { v: number | null; at: number }>();
+async function gammaMeta(slug: string): Promise<any> {
+  const r = await fetch("https://gamma-api.polymarket.com/events?slug=" + encodeURIComponent(slug), { signal: AbortSignal.timeout(4000) });
+  const j: any = await r.json();
+  const m = j?.[0]?.eventMetadata;
+  return typeof m === "string" ? JSON.parse(m) : m;
+}
+async function priceToBeat(slug: string): Promise<number | null> {
+  const m = /^(.*-(5|15)m-)(\d+)$/.exec(slug);
+  if (!m) return null;
+  const c = ptbMemo.get(slug);
+  if (c && (c.v !== null || Date.now() - c.at < 5000)) return c.v;
+  ptbMemo.set(slug, { v: null, at: Date.now() });
+  let v: number | null = null;
+  try { v = Number((await gammaMeta(slug))?.priceToBeat) || null; } catch { /* */ }
+  // цель окна = итоговая цена предыдущего окна
+  if (v === null) try { v = Number((await gammaMeta(m[1] + (Number(m[3]) - Number(m[2]) * 60)))?.finalPrice) || null; } catch { /* */ }
+  ptbMemo.set(slug, { v, at: Date.now() });
+  return v;
+}
+
 // ───── риск-менеджер ─────
 const RISK_FILE = process.env.DOM_RISK_FILE ?? "risk.json";
 const risk = { loss: Number(process.env.DOM_RISK_LOSS ?? "3"), min: Number(process.env.DOM_RISK_MIN ?? "120"), until: 0 };
@@ -3404,6 +3439,7 @@ const srv = http.createServer(async (req, res) => {
       res.on("error", stop);
       return;
     }
+    if (url.pathname === "/api/ptb") { jsonOut(res, { ptb: await priceToBeat(url.searchParams.get("slug") ?? "") }); return; }
     if (url.pathname === "/api/hist") { jsonOut(res, lHist); return; }
     if (url.pathname === "/api/livestream") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
