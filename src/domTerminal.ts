@@ -2627,6 +2627,125 @@ setInterval(function(){
     if(PTB.v)line(PTB.v,"#ff8a3d",[7,4],"ЦЕЛЬ Polymarket",Math.max(8,g.plotW*0.55));
   };
 })();
+// ───── ADDON-v26: расчётная вероятность, тренд-светофор, импульс Binance (только показывает, ордера не трогает) ─────
+(function(){
+  var HS=[],BS=[],ID="",TF={"1m":null,"5m":null,"15m":null},tfCoin="",tfAt=0,tfBusy=false,imp={at:0,d:0,px:0};
+
+  // доля нормального распределения меньше x
+  function ncdf(x){
+    var t=1/(1+0.2316419*Math.abs(x)),d=0.3989423*Math.exp(-x*x/2);
+    var p=d*t*(0.3193815+t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274))));
+    return x>0?1-p:p;
+  }
+  // насколько сейчас прыгает цена: доля цены за корень из секунды
+  function sigma(now){
+    var i,a=CH.bn.c,sum=0,n=0,park=null,rv=null,last=null,q=0,m=0;
+    for(i=Math.max(0,a.length-13);i<a.length-1;i++)if(a[i].l>0){sum+=Math.pow(Math.log(a[i].h/a[i].l),2)/2.7726;n++}
+    if(n>=3)park=Math.sqrt(sum/n/300);
+    for(i=0;i<HS.length;i++){
+      var x=HS[i];if(now-x.t>180000)continue;
+      if(!last){last=x;continue}
+      var dt=(x.t-last.t)/1000;if(dt<5)continue;
+      if(dt<8){q+=Math.pow(Math.log(x.p/last.p),2);m+=dt}
+      last=x;
+    }
+    if(m>=60)rv=Math.sqrt(q/m);
+    var s=rv!==null?Math.max(rv,park!==null?0.6*park:0):park;
+    return s===null?null:Math.max(s,0.00001);
+  }
+  // средняя цена с момента from до сейчас (по времени); null, если начало пропущено
+  function avgFrom(from,now){
+    var i,area=0,cov=0;
+    for(i=0;i<HS.length;i++){
+      var a=Math.max(HS[i].t,from),b=Math.min(i+1<HS.length?HS[i+1].t:now,HS[i].t+5000);
+      if(b>a){area+=HS[i].p*(b-a);cov+=b-a}
+    }
+    return cov>=(now-from)*0.9&&cov>0?area/cov:null;
+  }
+  // итог = средняя цена за последние 60 с окна против цены-цели
+  function probUp(now){
+    var a=CH.cl;
+    if(!M||!NAV||NAV.state!=="live")return{why:"окно сейчас не идёт"};
+    if(PTB.slug!==M.slug||!PTB.v)return{why:"нет цены-цели"};
+    if(!a.px||!(a.st&&a.st.ok))return{why:"нет свежей цены"};
+    var left=(M.closeMs-now)/1000,s=sigma(now),mean=a.px,sec;
+    if(left<=0)return{why:"окно закончилось"};
+    if(s===null)return{why:"собираю данные"};
+    if(left>=60)sec=left-40; // (left-60) до начала усреднения + 60/3 внутри него
+    else{
+      var done=60-left,av=done>0.5?avgFrom(M.closeMs-60000,now):a.px;
+      if(av===null)return{why:"нет начала последней минуты"};
+      mean=(av*done+a.px*left)/60; // часть итога уже известна
+      sec=left*left*left/10800;
+    }
+    var sd=s*a.px*Math.sqrt(sec),p=sd>0?ncdf((mean-PTB.v)/sd):(mean>=PTB.v?1:0);
+    return{p:Math.max(1,Math.min(99,Math.round(p*100))),approx:a.src==="cb"};
+  }
+
+  // тренд: EMA 9 против EMA 21 на 1м, 5м, 15м (Binance фьючерс)
+  function loadTf(){
+    if(tfCoin!==coin){tfCoin=coin;TF={"1m":null,"5m":null,"15m":null};tfAt=0;tfBusy=false}
+    if(MOCKC||tfBusy||Date.now()-tfAt<5000)return;
+    tfBusy=true;tfAt=Date.now();var c=coin;
+    Promise.all(Object.keys(TF).map(function(iv){
+      return fetch("https://fapi.binance.com/fapi/v1/klines?symbol="+c+"USDT&interval="+iv+"&limit=100")
+        .then(function(r){return r.json()})
+        .then(function(rows){if(c===coin&&rows.length>=21)TF[iv]={c:rows.map(function(r){return+r[4]}),at:Date.now()}})
+        .catch(function(){});
+    })).then(function(){if(c===coin)tfBusy=false});
+  }
+  function trend(iv){
+    var x=TF[iv];if(!x||Date.now()-x.at>30000)return 0;
+    var a=x.c,i,e9=a[0],e21=a[0];
+    for(i=1;i<a.length;i++){
+      var p=(i===a.length-1&&CH.bn.px)?CH.bn.px:a[i]; // последняя свеча — по живой цене
+      e9+=(p-e9)*0.2;e21+=(p-e21)/11;
+    }
+    return e9>e21?1:-1;
+  }
+
+  var bar=document.createElement("div");bar.id="sigBar";
+  bar.style.cssText="flex:none;display:flex;flex-wrap:wrap;gap:2px 14px;align-items:center;margin-bottom:6px;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:13px;font-variant-numeric:tabular-nums";
+  el("charts").insertBefore(bar,el("charts").firstChild);
+
+  setInterval(function(){
+    var now=Date.now()+skew,id=coin+"|"+CH.cl.src;
+    if(id!==ID){ID=id;HS=[];BS=[];imp={at:0,d:0,px:0}}
+    loadTf();
+    if(CH.cl.px&&CH.cl.st&&CH.cl.st.ok)HS.push({t:now,p:CH.cl.px});
+    while(HS.length&&now-HS[0].t>200000)HS.shift();
+    if(CH.bn.px&&Date.now()-CH.bn.wsAt<3000)BS.push({t:now,p:CH.bn.px});else BS=[];
+    while(BS.length&&now-BS[0].t>5200)BS.shift();
+
+    // импульс: ход Binance за 5 с заметно больше обычного
+    var s=sigma(now);
+    if(s!==null&&BS.length>1&&now-BS[0].t>=3000){
+      var d=BS[BS.length-1].p-BS[0].p,rel=Math.abs(d)/BS[0].p;
+      if(rel>Math.max(2.5*s*Math.sqrt(5),0.0002))imp={at:now,d:d,px:BS[0].p};
+    }
+
+    var r=probUp(now),h="",v=V.Up,w=V.Down;
+    if(r.why)h='<span class="mut" title="расчётная вероятность">Up ≈ — ('+r.why+')</span>';
+    else{
+      h='<b style="font-size:16px" class="'+(r.p>50?"pos":(r.p<50?"neg":""))+'" title="оценка по формуле, не гарантия">Up ≈ '+r.p+'%'+(r.approx?" (по Coinbase, грубо)":"")+'</b>';
+      if(v.have){
+        h+='<span class="mut">рынок '+Math.round((v.bb+v.ba)/2)+'%</span>';
+        if(!r.approx){
+          // сравниваем с ask: по этой цене реально можно купить
+          var eu=r.p-v.ba,ed=w.have?(100-r.p)-w.ba:-100;
+          if(eu>=7)h+='<b class="upl">Up дешевле расчёта на '+eu+'¢</b>';
+          else if(ed>=7)h+='<b class="dnl">Down дешевле расчёта на '+ed+'¢</b>';
+        }
+      }
+    }
+    var t=["1m","5m","15m"].map(trend),sum=t[0]+t[1]+t[2];
+    h+='<span title="EMA 9 и 21, Binance">';
+    ["1м","5м","15м"].forEach(function(n,i){h+=n+' <span class="'+(t[i]>0?"pos":(t[i]<0?"neg":"mut"))+'">●</span> '});
+    h+='<b>'+(t.indexOf(0)>=0?"тренд: нет данных":(sum===3?"тренд вверх":(sum===-3?"тренд вниз":"тренда нет")))+'</b></span>';
+    if(now-imp.at<4000)h+='<b class="'+(imp.d>0?"pos":"neg")+'">⚡ Binance '+(imp.d>0?"▲ +":"▼ −")+fmtP(Math.abs(imp.d),imp.px)+'</b>';
+    bar.innerHTML=h;
+  },250);
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
