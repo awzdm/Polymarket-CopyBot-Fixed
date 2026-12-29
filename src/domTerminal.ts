@@ -714,7 +714,8 @@ function clStatus(short: string): any {
   const s = clS(short);
   const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
   const cbOk = Date.now() - cbAt < 10_000;
-  return { cb: cbOk ? (cbPx.get(short) ?? null) : null, twCov: Math.round(s.twCov * 100), mode: clMode || "—", ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000, lag: s.at && s.ts ? Math.max(0, s.at - s.ts) : null };
+  const ag = agOut.get(short);
+  return { ag: ag && agFresh(short) ? { px: ag.px, n: ag.n, of: AG_TOTAL } : null, cb: cbOk ? (cbPx.get(short) ?? null) : null, twCov: Math.round(s.twCov * 100), mode: clMode || "—", ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000, lag: s.at && s.ts ? Math.max(0, s.at - s.ts) : null };
 }
 
 function mockCl(): void {
@@ -737,7 +738,7 @@ function mockCl(): void {
   }
 }
 
-function srcOf(short: string): string { return clStatus(short).ok ? short : "CB:" + short; }
+function srcOf(short: string): string { return clStatus(short).ok ? short : (agFresh(short) ? "AG:" : "CB:") + short; }
 interface PxClient { src?: string; res: http.ServerResponse; short: string; ver: number; twT: number; lastSt: number }
 const pxClients = new Set<PxClient>();
 // каждые 40 мс отдаём всем открытым графикам то, что изменилось (свеча, цена, новые точки TWAP)
@@ -749,7 +750,7 @@ setInterval(() => {
       if (c.res.writableNeedDrain) continue;
       const msg: any = {};
       let any = false;
-      if (src !== c.src) { c.src = src; c.ver = s.ver; c.twT = s.tw.length ? s.tw[s.tw.length - 1][0] : 0; msg.hist = s.candles; msg.tw = s.tw.slice(-1800); msg.px = s.px; msg.src = src === c.short ? "cl" : "cb"; msg.st = clStatus(c.short); any = true; }
+      if (src !== c.src) { c.src = src; c.ver = s.ver; c.twT = s.tw.length ? s.tw[s.tw.length - 1][0] : 0; msg.hist = s.candles; msg.tw = s.tw.slice(-1800); msg.px = s.px; msg.src = src === c.short ? "cl" : "cb"; msg.ag = src.startsWith("AG:"); msg.st = clStatus(c.short); any = true; }
       if (s.ver !== c.ver) {
         c.ver = s.ver; any = true;
         msg.cur = s.candles[s.candles.length - 1];
@@ -764,6 +765,66 @@ setInterval(() => {
     } catch { pxClients.delete(c); }
   }
 }, 15);
+
+// ───── общая цена по биржам (только для графика и расчёта, когда нет Chainlink) ─────
+// Берём спот на 6 биржах, USDT переводим в доллары, итог = медиана. Молчащая дольше 5 с биржа не считается.
+const AG_TOTAL = 6, AG_MIN = 3;
+const agSrc = new Map<string, { px: number; at: number; usdt: boolean }>(); // "биржа|монета"
+const agOut = new Map<string, { px: number; n: number; at: number }>();
+const agBusy = new Set<string>();
+let usdtUsd = { v: 0, at: 0 };
+function agPut(ex: string, short: string, bid: any, ask: any, usdt: boolean): void {
+  const b = Number(bid), a = Number(ask);
+  if (b > 0 && a >= b) agSrc.set(ex + "|" + short, { px: (a + b) / 2, at: Date.now(), usdt });
+}
+function agGet(id: string, url: string, fn: (j: any) => void): void {
+  if (agBusy.has(id)) return; // прошлый запрос ещё не вернулся
+  agBusy.add(id);
+  void fetch(url, { signal: AbortSignal.timeout(2500), headers: { "user-agent": "dom" } })
+    .then((r) => (r.ok ? r.json() : null)).then((j) => { if (j) fn(j); })
+    .catch(() => undefined).finally(() => agBusy.delete(id));
+}
+const KR_PAIR: Record<string, [string, string]> = { BTC: ["XBTUSD", "XXBTZUSD"], ETH: ["ETHUSD", "XETHZUSD"], SOL: ["SOLUSD", "SOLUSD"], XRP: ["XRPUSD", "XXRPZUSD"], DOGE: ["XDGUSD", "XDGUSD"] };
+function agPoll(shorts: string[]): void {
+  agGet("kr", "https://api.kraken.com/0/public/Ticker?pair=USDTZUSD," + shorts.map((s) => KR_PAIR[s][0]).join(","), (j) => {
+    const u = j.result?.USDTZUSD;
+    if (u) usdtUsd = { v: (Number(u.a[0]) + Number(u.b[0])) / 2, at: Date.now() };
+    for (const s of shorts) { const t = j.result?.[KR_PAIR[s][1]]; if (t) agPut("kr", s, t.b[0], t.a[0], false); }
+  });
+  for (const s of shorts) {
+    agGet("bn|" + s, `https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=${s}USDT`, (j) => agPut("bn", s, j.bidPrice, j.askPrice, true));
+    agGet("by|" + s, `https://api.bybit.com/v5/market/tickers?category=spot&symbol=${s}USDT`, (j) => { const t = j.result?.list?.[0]; if (t) agPut("by", s, t.bid1Price, t.ask1Price, true); });
+    agGet("ok|" + s, `https://www.okx.com/api/v5/market/ticker?instId=${s}-USDT`, (j) => { const t = j.data?.[0]; if (t) agPut("ok", s, t.bidPx, t.askPx, true); });
+    agGet("bs|" + s, `https://www.bitstamp.net/api/v2/ticker/${s.toLowerCase()}usd/`, (j) => agPut("bs", s, j.bid, j.ask, false));
+  }
+}
+function agTick(short: string): void {
+  const now = Date.now(), rate = now - usdtUsd.at < 60_000 ? usdtUsd.v : 0;
+  const list: number[] = [];
+  for (const ex of ["kr", "bn", "by", "ok", "bs"]) {
+    const x = agSrc.get(ex + "|" + short);
+    if (x && now - x.at < 5000 && (!x.usdt || rate > 0)) list.push(x.usdt ? x.px * rate : x.px);
+  }
+  const cb = cbPx.get(short); // Coinbase уже идёт своим потоком
+  if (cb && now - cbAt < 5000) list.push(cb);
+  if (list.length < AG_MIN) return;
+  list.sort((x, y) => x - y);
+  const m = list.length >> 1, px = list.length % 2 ? list[m] : (list[m - 1] + list[m]) / 2;
+  agOut.set(short, { px, n: list.length, at: now });
+  const s = clS("AG:" + short);
+  if (!s.candles.length) s.candles = clS("CB:" + short).candles.map((c) => ({ ...c })); // история от Coinbase
+  const at = clTickAt, err = clErr;
+  clTick("AG:" + short, px, now);
+  clTickAt = at; clErr = err; // статус Chainlink не трогаем
+}
+const agFresh = (short: string): boolean => Date.now() - (agOut.get(short)?.at ?? 0) < 10_000;
+setInterval(() => {
+  if (MOCK) return;
+  const shorts = [...new Set([...pxClients].map((c) => c.short))];
+  if (!shorts.length) return;
+  agPoll(shorts);
+  for (const s of shorts) agTick(s);
+}, 1000);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
 interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number; mm?: number }
@@ -1954,7 +2015,7 @@ function connectCl(){
   clES=new EventSource("/api/px?sym="+coin+"&t="+encodeURIComponent(tk));
   clES.onmessage=function(e){
     var m,i;try{m=JSON.parse(e.data)}catch(x){return}
-    if(m.src){ch.src=m.src;ch.have=false;ch.px=null}
+    if(m.src){ch.src=m.src;ch.ag=!!m.ag;ch.have=false;ch.px=null}
     if(m.hist){ch.c=m.hist;ch.tw=m.tw||[]}
     if(m.prev&&ch.c.length>1){var pv=ch.c[ch.c.length-2];if(pv&&pv.t===m.prev.t)ch.c[ch.c.length-2]=m.prev}
     if(m.cur){
@@ -2114,7 +2175,7 @@ function drawChart(kind,dt){
     if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText((up2?"UP ":"DOWN ")+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
   }
 
-  if(kind==="cl"&&ch.src==="cb"){ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillStyle="#3f8fe8";ctx.fillText("Свечи: Coinbase (это НЕ Polymarket)",8,14);ctx.font="11px "+FAM}
+  if(kind==="cl"&&ch.src==="cb"){ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillStyle="#3f8fe8";ctx.fillText("Свечи: "+(ch.ag?"общая цена бирж":"Coinbase")+" (это НЕ Polymarket)",8,14);ctx.font="11px "+FAM}
   // перекрестие
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
     var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
@@ -2166,16 +2227,16 @@ function drawChart(kind,dt){
 function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
 function chartUI(){
   var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
-  el("clT").textContent=(a.src==="cb"?"ГРАФИК COINBASE · ":"ГРАФИК CHAINLINK (Polymarket) · ")+coin;
+  el("clT").textContent=(a.src==="cb"?(a.ag?"ОБЩАЯ ЦЕНА БИРЖ · ":"ГРАФИК COINBASE · "):"ГРАФИК CHAINLINK (Polymarket) · ")+coin;
   el("bnT").textContent="Binance "+coin+" фьюч";
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
   if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '+(info.ok?'':'<span class="neg">TWAP неполный</span> ')}
   h+=(st&&st.ok)?'<span class="pos" title="'+esc(st.mode)+'">●</span>':'<span class="neg">● '+esc((st&&st.err)||"нет данных")+'</span>';
   if(st&&st.ok)h+=' <span class="mut">'+esc(st.mode)+(st.lag==null?'':' · '+(st.lag/1000).toFixed(1)+' с')+'</span>';
   el("clS").innerHTML=h;
-  var sb=el("srcBar");if(!sb){sb=document.createElement("div");sb.id="srcBar";sb.style.cssText="display:flex;gap:6px;flex:none;margin-bottom:6px;font-size:11px;white-space:nowrap;overflow:hidden";el("charts").insertBefore(sb,el("charts").firstChild)}
+  var sb=el("srcBar");if(!sb){sb=document.createElement("div");sb.id="srcBar";sb.style.cssText="display:flex;gap:6px;flex:none;margin-bottom:6px;font-size:11px;white-space:nowrap;flex-wrap:wrap";el("charts").insertBefore(sb,el("charts").firstChild)}
   var live=!!(st&&st.ok),chip=function(n,role,px,okk,col){return '<span style="flex:1;padding:4px 8px;border-radius:8px;border:1px solid '+(okk?col:"var(--line)")+'"><b style="color:'+(okk?col:"var(--mut)")+'">● '+n+'</b> <span class="mut">'+role+'</span> <b>'+(px?fmtP(px,px):"—")+'</b>'+(okk?"":' <span class="neg">нет данных</span>')+'</span>'};
-  sb.innerHTML=chip("Chainlink","расчёт",a.src==="cb"?null:a.px,live,"#24c87d")+chip("Coinbase","ориентир",st&&st.cb,!!(st&&st.cb),"#3f8fe8")+chip("Binance","ориентир",b.px,b.ok&&now-b.wsAt<3000,"#e0b341");
+  sb.innerHTML=chip("Chainlink","расчёт",a.src==="cb"?null:a.px,live,"#24c87d")+(st&&st.ag?chip("Общая",st.ag.n+" из "+st.ag.of+" бирж",st.ag.px,true,"#3f8fe8"):chip("Coinbase","ориентир",st&&st.cb,!!(st&&st.cb),"#3f8fe8"))+chip("Binance","ориентир",b.px,b.ok&&now-b.wsAt<3000,"#e0b341");
   var bs="";
   if(b.px)bs='<b>'+fmtP(b.px,b.px)+'</b> ';
   if(b.lag>200)bs+='<span class="neg">отстаёт '+Math.round(b.lag)+' мс</span> ';
@@ -2663,9 +2724,9 @@ setInterval(function(){
       sec=left*left*left/10800;
     }
     // Coinbase немного расходится с Chainlink: у самой цели ему верить нельзя
-    if(a.src==="cb"&&Math.abs(mean-PTB.v)<PTB.v*0.0003)return{why:"цена у самой цели, по Coinbase не понять"};
+    if(a.src==="cb"&&Math.abs(mean-PTB.v)<PTB.v*0.0003)return{why:"цена у самой цели, без Chainlink не понять"};
     var sd=s*a.px*Math.sqrt(sec),p=sd>0?ncdf((mean-PTB.v)/sd):(mean>=PTB.v?1:0);
-    return{p:Math.max(1,Math.min(99,Math.round(p*100))),approx:a.src==="cb"};
+    return{p:Math.max(1,Math.min(99,Math.round(p*100))),approx:a.src==="cb",by:a.ag?"общей цене бирж":"Coinbase"};
   }
 
   // тренд: EMA 9 против EMA 21 на 1м, 5м, 15м (Binance фьючерс)
@@ -2713,7 +2774,7 @@ setInterval(function(){
     var r=probUp(now),h="",v=V.Up,w=V.Down;
     if(r.why)h='<span class="mut" title="расчётная вероятность">Up ≈ — ('+r.why+')</span>';
     else{
-      h='<b style="font-size:16px" class="'+(r.p>50?"pos":(r.p<50?"neg":""))+'" title="оценка по формуле, не гарантия">Up ≈ '+r.p+'%'+(r.approx?" (по Coinbase, грубо)":"")+'</b>';
+      h='<b style="font-size:16px" class="'+(r.p>50?"pos":(r.p<50?"neg":""))+'" title="оценка по формуле, не гарантия">Up ≈ '+r.p+'%'+(r.approx?" (по "+r.by+", грубо)":"")+'</b>';
       if(v.have){
         h+='<span class="mut">рынок '+Math.round((v.bb+v.ba)/2)+'%</span>';
         if(!r.approx){
