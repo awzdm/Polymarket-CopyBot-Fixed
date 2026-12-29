@@ -957,6 +957,9 @@ body.emb2 #kFin,body.emb2 #kDep,body.emb2 #bReal{display:none}
 .chase:has(#chk:checked){border-color:var(--acc);color:var(--acc)}
 .chase:has(#atk:checked){border-color:var(--acc);color:var(--acc)}.chase input[type=number]{width:34px;background:var(--bg);color:inherit;border:0;font:inherit}
 body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
+.ttape{flex:none;height:24px;display:flex;gap:4px;align-items:center;overflow:hidden;white-space:nowrap;padding:0 6px;border-bottom:1px solid var(--line);font-size:11px;font-variant-numeric:tabular-nums}
+.ttape span{flex:none;padding:1px 6px;border-radius:4px}
+.ttape .b{background:rgba(74,150,220,.22);color:var(--buy)}.ttape .s{background:rgba(226,70,80,.2);color:var(--sell)}.ttape .big{font-weight:700;outline:1px solid var(--y)}
 </style></head><body>
 <div class="top">
   <span id="coins"></span><span id="wins"></span>
@@ -2025,6 +2028,7 @@ function drawChart(kind,dt){
   ch.xo=Math.max(-plotW*0.7,Math.min(Math.max(0,arr.length*slot-plotW*0.4),ch.xo));
   var xl=function(t){return plotW-3*slot+ch.xo-(lastT-t)/CTF*slot};
   var vis=[];for(i=0;i<arr.length;i++)if(xl(arr[i].t)>-slot)vis.push(arr[i]);
+  ch.g={arr:arr,lastT:lastT,slot:slot,plotW:plotW,plotH:plotH,TP:TP};
   if(!vis.length)vis.push(arr[arr.length-1]);
   var m=vis.length,lo=1e18,hi=-1e18,tw=kind==="cl"?ch.tw:null,info=kind==="cl"?twInfo():null;
   for(i=0;i<m;i++){if(xl(vis[i].t)>plotW)continue;if(vis[i].l<lo)lo=vis[i].l;if(vis[i].h>hi)hi=vis[i].h}
@@ -2305,6 +2309,148 @@ el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1"
       document.body.classList.add("flash");setTimeout(function(){document.body.classList.remove("flash")},1500);
     });
   },250);
+})();
+// ───── ADDON-v22: лента над стаканом, линейка, Кельтнер, пинбар, сигнальные уровни ─────
+(function(){
+  function get(k,d){try{var v=localStorage.getItem(k);return v===null?d:JSON.parse(v)}catch(e){return d}}
+  function set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+  var SIDES=["Up","Down"];
+
+  // лента сделок: новые слева
+  var TP={Up:[],Down:[]},box={},dirty=true;
+  SIDES.forEach(function(t){var d=document.createElement("div");d.className="ttape";V[t].c.parentNode.insertBefore(d,V[t].c);box[t]=d});
+  var oH=booksH;booksH=function(){return Math.max(150,oH()-24)};
+  var oClear=clearAll;clearAll=function(){oClear();TP={Up:[],Down:[]};dirty=true};
+  var oAdd=addTrades;addTrades=function(list,hist){
+    oAdd(list,hist);
+    list.forEach(function(a){
+      var L=TP[a[2]?"Down":"Up"],q=Math.round(a[4]*100),buy=!!a[3],p=L[0];
+      if(p&&p.q===q&&p.buy===buy&&Math.abs(a[1]-p.t)<400){p.sz+=a[5];p.t=a[1]}else L.unshift({q:q,buy:buy,sz:a[5],t:a[1]});
+      if(L.length>30)L.length=30;
+    });
+    dirty=true;
+  };
+  setInterval(function(){
+    if(!dirty)return;dirty=false;
+    SIDES.forEach(function(t){box[t].innerHTML=TP[t].map(function(x){return '<span class="'+(x.buy?"b":"s")+(x.sz>=500?" big":"")+'" title="'+hms(x.t)+'">'+(x.buy?"▲":"▼")+k(x.sz)+" @"+x.q+"</span>"}).join("")});
+  },100);
+
+  // Кельтнер (EMA 20 ± 2 ATR 10) и пинбар
+  var IND=get("ind22",{cl:{kc:false,pin:false},bn:{kc:false,pin:false}});
+  ["cl","bn"].forEach(function(n){
+    var ref=el(n==="cl"?"lnCl":"lnBn");
+    [["kc","кельтнер"],["pin","пинбар"]].forEach(function(z){
+      var b=document.createElement("button");
+      function show(){b.className="btn sm"+(IND[n][z[0]]?" on":"")}
+      b.textContent=z[1];b.onclick=function(){IND[n][z[0]]=!IND[n][z[0]];set("ind22",IND);show()};
+      show();ref.parentNode.insertBefore(b,ref);
+    });
+  });
+  function calc(a){
+    var ema=[],atr=[],i,c,tr;
+    for(i=0;i<a.length;i++){
+      c=a[i];tr=i?Math.max(c.h-c.l,Math.abs(c.h-a[i-1].c),Math.abs(c.l-a[i-1].c)):c.h-c.l;
+      ema[i]=i?ema[i-1]+(c.c-ema[i-1])*2/21:c.c;
+      atr[i]=i?atr[i-1]+(tr-atr[i-1])/10:tr;
+    }
+    return{ema:ema,atr:atr};
+  }
+  // пинбар: хвост >= 60% свечи, тело <= 30%, другой хвост <= 15%, хвост пробивает экстремум 3 свечей
+  function pinbar(a,i,atr){
+    var c=a[i],r=c.h-c.l;if(i<3||r<=0||r<atr*0.6)return 0;
+    if(Math.abs(c.c-c.o)>r*0.3)return 0;
+    var up=c.h-Math.max(c.o,c.c),dn=Math.min(c.o,c.c)-c.l,p=a.slice(i-3,i);
+    if(dn>=r*0.6&&up<=r*0.15&&p.every(function(x){return c.l<x.l}))return 1;
+    if(up>=r*0.6&&dn<=r*0.15&&p.every(function(x){return c.h>x.h}))return -1;
+    return 0;
+  }
+
+  // линейка: зажать колесико и тянуть; любой клик убирает
+  var RUL={};
+  function toData(ch,e){var g=ch.g;return{t:g.lastT-(g.plotW-3*g.slot+ch.xo-e.offsetX)/g.slot*CTF,p:ch.y1-(e.offsetY-g.TP)/g.plotH*(ch.y1-ch.y0)}}
+  ["cl","bn"].forEach(function(n){
+    var ch=CH[n],c=ch.cv;
+    c.addEventListener("mousedown",function(e){if(e.button===1)e.preventDefault()});
+    c.addEventListener("pointerdown",function(e){
+      if(e.button!==1){delete RUL[n];return}
+      e.preventDefault();if(!ch.g)return;c.setPointerCapture(e.pointerId);
+      var a=toData(ch,e);RUL[n]={a:a,b:a,drag:true};
+    });
+    c.addEventListener("pointermove",function(e){var r=RUL[n];if(r&&r.drag)r.b=toData(ch,e)});
+    ["pointerup","pointercancel"].forEach(function(ev){c.addEventListener(ev,function(){if(RUL[n])RUL[n].drag=false})});
+  });
+
+  var oChart=drawChart;drawChart=function(n,dt){
+    oChart(n,dt);
+    var ch=CH[n],g=ch.g,r=RUL[n],o=IND[n];if(!g||!g.arr.length||(!r&&!o.kc&&!o.pin))return;
+    var ctx=ch.cv.getContext("2d"),a=g.arr,i;
+    var X=function(t){return g.plotW-3*g.slot+ch.xo-(g.lastT-t)/CTF*g.slot},Y=function(p){return g.TP+(ch.y1-p)/(ch.y1-ch.y0)*g.plotH};
+    ctx.save();ctx.beginPath();ctx.rect(0,g.TP,g.plotW,g.plotH);ctx.clip();
+    if(o.kc||o.pin){
+      var m=calc(a);
+      if(o.kc)[2,0,-2].forEach(function(mult){
+        ctx.beginPath();ctx.strokeStyle=mult?"#19d3e6":"#b53df0";ctx.lineWidth=1.2;
+        for(i=0;i<a.length;i++){var x=X(a[i].t)+g.slot/2,y=Y(m.ema[i]+mult*m.atr[i]);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)}
+        ctx.stroke();
+      });
+      // только закрытые свечи, чтобы метка не пропадала
+      if(o.pin){ctx.font="bold 10px "+FAM;ctx.textAlign="center";ctx.textBaseline="middle";
+        for(i=3;i<a.length-1;i++){
+          var s=pinbar(a,i,m.atr[i]);if(!s)continue;
+          ctx.globalAlpha=a[i].f?0.55:1;ctx.fillStyle=s>0?"#24c87d":"#f05064";
+          ctx.fillText(s>0?"▲PB":"PB▼",X(a[i].t)+g.slot/2,s>0?Y(a[i].l)+9:Y(a[i].h)-9);
+        }
+        ctx.globalAlpha=1;
+      }
+    }
+    if(r){
+      var x1=X(r.a.t),y1=Y(r.a.p),x2=X(r.b.t),y2=Y(r.b.p),d=r.b.p-r.a.p;
+      var col=d>=0?"36,200,125":"240,80,100";
+      ctx.fillStyle="rgba("+col+",.16)";ctx.fillRect(x1,y1,x2-x1,y2-y1);
+      ctx.strokeStyle="rgb("+col+")";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+      var txt=(d>=0?"+":"-")+fmtP(Math.abs(d),r.a.p)+"  "+(d/r.a.p*100).toFixed(3)+"%  "+Math.round((r.b.t-r.a.t)/CTF)+" св.";
+      ctx.font="bold 11px "+FAM;ctx.textAlign="left";ctx.textBaseline="middle";
+      var w=ctx.measureText(txt).width+10,lx=Math.max(2,Math.min(g.plotW-w-2,x2+8)),ly=Math.max(g.TP+10,Math.min(g.TP+g.plotH-10,y2));
+      ctx.fillStyle="rgb("+col+")";ctx.fillRect(lx,ly-9,w,18);ctx.fillStyle="#04120c";ctx.fillText(txt,lx+5,ly);
+    }
+    ctx.restore();
+  };
+
+  // сигнальные уровни: навести на цену в стакане и нажать F (ещё раз — снять)
+  var SIG=get("sig22",{}),mouseY={};
+  function key(t){return coin+"|"+win+"|"+t}
+  SIDES.forEach(function(t){V[t].c.addEventListener("mousemove",function(e){mouseY[t]=e.offsetY})});
+  document.addEventListener("keydown",function(e){
+    if(e.code!=="KeyF"||e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.tagName==="INPUT"||e.target.tagName==="TEXTAREA")return;
+    var t=HOV;if(!t||!V[t].have)return;e.preventDefault();
+    var v=V[t],q=Math.max(1,Math.min(99,Math.round(v.cen+(v.Hc/2-mouseY[t])/RH))),L=SIG[key(t)]||(SIG[key(t)]=[]);
+    var i=L.findIndex(function(s){return s.q===q});
+    if(i>=0){L.splice(i,1);toast("Сигнал "+t+" "+q+"¢ снят")}
+    else{L.push({q:q,up:q>=(v.bb+v.ba)/2,hit:0});toast("Сигнал "+t+" "+q+"¢ поставлен");beep("in")}
+    set("sig22",SIG);
+  });
+  setInterval(function(){
+    SIDES.forEach(function(t){var v=V[t];if(!v.have)return;
+      (SIG[key(t)]||[]).forEach(function(s){
+        if(s.hit||!(s.up?v.bb>=s.q:v.ba<=s.q))return;
+        s.hit=Date.now();set("sig22",SIG);beep("tp");toast("🔔 "+coin+" "+t+": цена дошла до "+s.q+"¢");
+      });
+    });
+  },100);
+  var oDraw=draw;draw=function(t,dt){
+    oDraw(t,dt);
+    var v=V[t];if(!v.have)return;
+    var ctx=v.c.getContext("2d"),W=v.c.clientWidth;
+    (SIG[key(t)]||[]).forEach(function(s){
+      var y=v.Hc/2-(s.q-v.cen)*RH;if(y<0||y>v.Hc)return;
+      var blink=s.hit&&Date.now()-s.hit<4000&&Math.floor(Date.now()/250)%2;
+      ctx.save();ctx.globalAlpha=s.hit&&Date.now()-s.hit>=4000?0.45:1;
+      ctx.fillStyle=blink?"rgba(255,221,0,.5)":"rgba(255,221,0,.14)";ctx.fillRect(0,y-RH/2,W,RH);
+      ctx.fillStyle="#ffd400";ctx.fillRect(0,y,W,1.5);ctx.fillRect(2,y-8,58,16);
+      ctx.fillStyle="#1a1400";ctx.font="bold 11px "+FAM;ctx.textBaseline="middle";ctx.textAlign="left";ctx.fillText("F "+s.q+"¢",6,y);
+      ctx.restore();
+    });
+  };
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
