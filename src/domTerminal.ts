@@ -2024,7 +2024,8 @@ function twInfo(){
   for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){p=ch.tw[i];break}}
   var ok=!!p&&p[0]-t0<=5000&&p[2]!==0&&L[2]!==0;
   if(!p)p=L;
-  return{ptb:p[1],last:L[1],diff:L[1]-p[1],t0:t0,ok:ok};
+  var off=typeof PTB!=="undefined"&&PTB.v,tg=off?PTB.v:p[1];
+  return{ptb:tg,last:L[1],diff:L[1]-tg,t0:t0,ok:off?L[2]!==0:ok};
 }
 function niceStep(r){var e=Math.pow(10,Math.floor(Math.log(r)/Math.LN10)),f=r/e;return (f<1.5?1:f<3.5?2:f<7.5?5:10)*e}
 function fmtP(p,ref){return p.toFixed(ref>=1000?2:(ref>=10?3:(ref>=1?4:5)))}
@@ -2090,7 +2091,7 @@ function drawChart(kind,dt){
   }
   ctx.globalAlpha=1;
   // Chainlink: линия TWAP и цена-цель
-  if(tw&&tw.length&&ch.src!=="cb"){
+  if(tw&&tw.length){
     ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
     for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0||tw[i][0]-tw[i-1][0]>10000){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
     ctx.stroke();
@@ -2115,7 +2116,7 @@ function drawChart(kind,dt){
     if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText((up2?"UP ":"DOWN ")+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
   }
 
-  if(kind==="cl"&&ch.src==="cb"){ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillStyle="#3f8fe8";ctx.fillText("ОРИЕНТИР Coinbase — это НЕ Chainlink",8,14);ctx.font="11px "+FAM}
+  if(kind==="cl"&&ch.src==="cb"){ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillStyle="#3f8fe8";ctx.fillText("Свечи: Coinbase (это НЕ Polymarket)",8,14);ctx.font="11px "+FAM}
   // перекрестие
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
     var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
@@ -2167,7 +2168,7 @@ function drawChart(kind,dt){
 function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
 function chartUI(){
   var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
-  el("clT").textContent=(a.src==="cb"?"Coinbase (ориентир) ":"Chainlink ")+coin;
+  el("clT").textContent=(a.src==="cb"?"ГРАФИК COINBASE · ":"ГРАФИК CHAINLINK (Polymarket) · ")+coin;
   el("bnT").textContent="Binance "+coin+" фьюч";
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
   if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '+(info.ok?'':'<span class="neg">TWAP неполный</span> ')}
@@ -2593,8 +2594,39 @@ setInterval(function(){
   if(!b){b=document.createElement("div");b.id="ptbBar";b.style.cssText="flex:none;margin-bottom:6px;padding:5px 10px;border:1px solid #ff9a2e;border-radius:8px;font-size:13px;white-space:nowrap;overflow:hidden";sb.parentNode.insertBefore(b,sb.nextSibling)}
   var a=CH.cl,h='<span class="mut">Цена-цель Polymarket</span> <b>'+(PTB.v?fmtP(PTB.v,PTB.v):"ещё не опубликована")+"</b>";
   if(PTB.v&&a.px){var d=a.px-PTB.v;h+=' · '+(a.src==="cb"?"Coinbase примерно ":"сейчас ")+'<b class="'+(d>=0?"pos":"neg")+'">'+(d>=0?"выше на ":"ниже на ")+fmtP(Math.abs(d),PTB.v)+"</b>"}
-  b.innerHTML=h;
+  // крупная подсказка: кто ведёт по TWAP против цены-цели
+  var cbs=a.src==="cb",L=a.tw.length?a.tw[a.tw.length-1]:null,left=M?Math.max(0,Math.round((M.closeMs-(Date.now()+skew))/1000)):0,title="ПОКА НЕ ОПРЕДЕЛИТЬ",col="var(--mut)",why="";
+  if(!PTB.v)why="нет цены-цели";
+  else if(!L||Date.now()+skew-L[0]>10000)why="нет свежей цены";
+  else if(!NAV||NAV.state!=="live"||!left)why="окно сейчас не идёт";
+  else{
+    var diff=L[1]-PTB.v,near=Math.abs(diff)<PTB.v*(cbs?0.0003:0.0001),up=diff>0,v=V.Up,mk=v.have?Math.round((v.bb+v.ba)/2):null;
+    if(near){title="СЛИШКОМ БЛИЗКО";col="#e0b341";why="разрыв $"+fmtP(Math.abs(diff),PTB.v)}
+    else{
+      title="СЕЙЧАС ВЕДЁТ "+(up?"▲ UP":"▼ DOWN")+" на $"+fmtP(Math.abs(diff),PTB.v);col=up?"var(--pos)":"var(--neg)";
+      why=mk===null?"":"рынок даёт Up "+mk+"%"+((mk>=50)===up?" — согласен":' — <b style="color:#e0b341">НЕ согласен, осторожно</b>');
+    }
+    why+=(cbs?" · по Coinbase, примерно":"")+(L[2]===0?" · TWAP неполный":"");
+  }
+  b.innerHTML='<div style="font:bold 18px system-ui;color:'+col+'">'+title+' <span style="float:right;color:var(--tx)">'+Math.floor(left/60)+":"+pad(left%60)+'</span></div><div class="mut" style="font-size:11px">'+why+'</div><div style="font-size:11px">'+h+"</div>";
 },500);
+// ───── ADDON-v25: крупные линии TWAP и цены-цели ─────
+(function(){
+  var o=drawChart;drawChart=function(n,dt){
+    o(n,dt);
+    var ch=CH[n],g=ch.g;if(n!=="cl"||!g||!ch.tw.length)return;
+    var ctx=ch.cv.getContext("2d"),cb=ch.src==="cb",L=ch.tw[ch.tw.length-1];
+    function line(p,col,dash,text,x){
+      var y=g.TP+(ch.y1-p)/(ch.y1-ch.y0)*g.plotH,yy=Math.max(g.TP+9,Math.min(g.TP+g.plotH-9,y));
+      ctx.save();ctx.setLineDash(dash);ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(g.plotW,yy);ctx.stroke();ctx.setLineDash([]);
+      ctx.font="bold 11px "+FAM;ctx.textAlign="left";ctx.textBaseline="middle";
+      var t=text+" "+fmtP(p,p)+(y<yy?" ↑":(y>yy?" ↓":"")),w=ctx.measureText(t).width+10;
+      ctx.fillStyle=col;ctx.fillRect(x,yy-9,w,18);ctx.fillStyle="#14100a";ctx.fillText(t,x+5,yy);ctx.restore();
+    }
+    line(L[1],"#ffd84a",[],"TWAP 60с "+(cb?"Coinbase (примерный)":"Chainlink")+(L[2]===0?" неполный":""),8);
+    if(PTB.v)line(PTB.v,"#ff8a3d",[7,4],"ЦЕЛЬ Polymarket",Math.max(8,g.plotW*0.55));
+  };
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
