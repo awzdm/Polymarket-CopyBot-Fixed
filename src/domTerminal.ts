@@ -2339,6 +2339,7 @@ el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1"
     });
   },250);
 })();
+var ONE={on:false,side:"Up"};
 // ───── ADDON-v22: лента над стаканом, линейка, Кельтнер, пинбар, сигнальные уровни ─────
 (function(){
   function get(k,d){try{var v=localStorage.getItem(k);return v===null?d:JSON.parse(v)}catch(e){return d}}
@@ -2353,7 +2354,9 @@ el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1"
   var oAdd=addTrades;addTrades=function(list,hist){
     oAdd(list,hist);
     list.forEach(function(a){
-      var L=TP[a[2]?"Down":"Up"],q=Math.round(a[4]*100),buy=!!a[3],p=L[0];
+      var t=a[2]?"Down":"Up",q=Math.round(a[4]*100),buy=!!a[3];
+      if(ONE.on&&t!==ONE.side){t=ONE.side;q=100-q;buy=!buy}
+      var L=TP[t],p=L[0];
       if(p&&p.q===q&&p.buy===buy&&Math.abs(a[1]-p.t)<400){p.sz+=a[5];p.t=a[1]}else L.unshift({q:q,buy:buy,sz:a[5],t:a[1]});
       if(L.length>30)L.length=30;
     });
@@ -2731,6 +2734,81 @@ setInterval(function(){
     if(now-imp.at<4000)h+='<b class="'+(imp.d>0?"pos":"neg")+'">⚡ Binance '+(imp.d>0?"▲ +":"▼ −")+fmtP(Math.abs(imp.d),imp.px)+'</b>';
     bar.innerHTML=h;
   },250);
+})();
+// ───── ADDON-v27: один стакан (сверху вторая сторона, снизу выбранная). Только вид: клики и клавиши как были ─────
+(function(){
+  try{ONE.on=localStorage.getItem("one27")==="1";ONE.side=localStorage.getItem("one27s")==="Down"?"Down":"Up"}catch(e){}
+  var css=document.createElement("style");
+  css.textContent="body.one .grid{grid-template-columns:minmax(0,1fr) 0 0!important}body.one.oneDn .grid{grid-template-columns:0 0 minmax(0,1fr)!important}"+
+    "body.one #vsp2,body.one:not(.oneDn) .grid>.box:nth-child(3),body.one.oneDn .grid>.box:nth-child(1){visibility:hidden;border:0;min-width:0}"+
+    ".oneSw{display:none}body.one .oneSw{display:inline}.oneOth{color:#e0b341;font-weight:700}";
+  document.head.appendChild(css);
+
+  var heads={Up:V.Up.c.parentNode.querySelector("h3"),Down:V.Down.c.parentNode.querySelector("h3")},name={Up:heads.Up.firstChild,Down:heads.Down.firstChild},oth={},sws=[];
+  ["Up","Down"].forEach(function(t){
+    var w=document.createElement("span");w.className="oneSw";
+    ["Up","Down"].forEach(function(s){
+      var b=document.createElement("button");b.textContent=s.toUpperCase();b.onclick=function(){ONE.side=s;apply()};w.appendChild(b);sws.push([b,s]);
+    });
+    oth[t]=document.createElement("span");oth[t].className="oneOth oneSw";
+    heads[t].insertBefore(oth[t],heads[t].lastChild);heads[t].insertBefore(w,heads[t].lastChild);
+  });
+  var tog=document.createElement("button");tog.textContent="один стакан";tog.onclick=function(){ONE.on=!ONE.on;apply()};el("acts").insertBefore(tog,el("acts").firstChild);
+  function apply(){
+    try{localStorage.setItem("one27",ONE.on?"1":"0");localStorage.setItem("one27s",ONE.side)}catch(e){}
+    tog.className="btn"+(ONE.on?" on":"");
+    document.body.classList.toggle("one",ONE.on);document.body.classList.toggle("oneDn",ONE.on&&ONE.side==="Down");
+    name.Up.textContent=ONE.on?"▼ DOWN сверху · ▲ UP снизу · клики = UP":"▲ UP";
+    name.Down.textContent=ONE.on?"▲ UP сверху · ▼ DOWN снизу · клики = DOWN":"▼ DOWN";
+    sws.forEach(function(x){x[0].className="btn sm"+(x[1]===ONE.side?" on":"")});
+    B.Up=[];B.Down=[];HOV=null;
+  }
+
+  // пузыри и вспышки: сделки второй стороны переносим на лестницу выбранной (цена 100−q, покупка становится продажей)
+  var oAdd=addTrades;addTrades=function(list,hist){
+    oAdd(list,hist);
+    if(!ONE.on||hist)return;
+    var nowS=Date.now()+skew,m=ONE.side;
+    list.forEach(function(a){
+      if((a[2]?"Down":"Up")===m)return;
+      var q=100-Math.round(a[4]*100),side=a[3]?"SELL":"BUY",sz=a[5],L=B[m],b=null,j;
+      var f=FL[m][q];if(f&&f.side===side&&Date.now()-f.t<450){f.sz+=sz;f.t=Date.now()}else FL[m][q]={t:Date.now(),side:side,sz:sz};
+      LT[m]={q:q,side:side,t:Date.now()};
+      for(j=L.length-1;j>=0&&j>=L.length-14;j--){var x=L[j];if(x.q===q&&x.side===side&&Math.abs(a[1]-x.tL)<400){b=x;break}}
+      if(b){b.sz+=sz;b.n++;b.tL=a[1];b.u=Date.now()}
+      else{var age=Math.min(800,Math.max(0,nowS-a[1]));L.push({q:q,side:side,sz:sz,n:1,tL:a[1],p0:P-age/1000*spd,r:2,u:Date.now()});if(L.length>600)L.shift()}
+    });
+  };
+
+  var oDraw=draw;draw=function(t,dt){
+    if(!ONE.on){oDraw(t,dt);return}
+    if(t!==ONE.side)return;
+    // объёмы по ценам складываем с двух сторон только на время рисования
+    var own=PR[t],other=PR[t==="Up"?"Down":"Up"],sum={},q,c;
+    for(q in own)sum[q]=[own[q][0],own[q][1]];
+    for(q in other){c=100-Number(q);if(!sum[c])sum[c]=[0,0];sum[c][0]+=other[q][1];sum[c][1]+=other[q][0]}
+    PR[t]=sum;oDraw(t,dt);PR[t]=own;
+    // цена второй стороны рядом с ценой
+    var v=V[t];if(!v.have)return;
+    var ctx=v.c.getContext("2d");ctx.save();ctx.font="9px "+FAM;ctx.textAlign="left";ctx.textBaseline="middle";ctx.fillStyle=palette().mut;
+    for(q=1;q<=99;q++){var y=v.Hc/2-(q-v.cen)*RH;if(y>-RH&&y<v.Hc+RH)ctx.fillText(String(100-q),v.prx+11,y)}
+    ctx.restore();
+  };
+
+  // если по скрытой стороне есть позиция или заявки, это должно быть видно
+  setInterval(function(){
+    if(!ONE.on)return;
+    var m=ONE.side,o=m==="Up"?"Down":"Up",S=PS(),h="";
+    if(S){
+      var p=S.pos[o],n=S.orders.filter(function(x){return x.tok===o}).length,pd=((REAL?LIVE.pend:S.pend)||[]).filter(function(x){return x.tok===o}).length;
+      if(p&&p.n)h+=" поза "+Math.round(p.n*100)/100+" шт";
+      if(n)h+=" лимиток "+n;
+      if(pd)h+=" отложек "+pd;
+      if(h)h="⚠ "+o.toUpperCase()+":"+h;
+    }
+    oth[m].textContent=h;
+  },250);
+  apply();
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
