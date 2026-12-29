@@ -22,19 +22,11 @@
 import http from "node:http";
 import fs from "node:fs";
 import diag from "node:diagnostics_channel";
-import { timingSafeEqual } from "node:crypto";
 import WebSocket from "ws";
 import { discoverCryptoUpDownMarkets, type CryptoUpDownMarket, type TimeframeSpec } from "./cryptoMarketDiscovery.js";
-import { OrderFlowTracker } from "./analytics/orderFlow.js";
-import { readJsonFile, writeJsonFileAtomic } from "./persistence/atomicJsonStore.js";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const TOKEN = process.env.DOM_TOKEN ?? "";
-function tokenMatches(candidate: string): boolean {
-  if (!TOKEN) return true;
-  const a = Buffer.from(candidate), b = Buffer.from(TOKEN);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 const MOCK = process.env.DOM_MOCK === "1";
 const PROD_CLOB = "https://clob.polymarket.com";
 // Прод уже на NEX по тем же адресам. Для песочницы задай NEX_CLOB_URL и NEX_WS_URL (без /ws/...).
@@ -204,7 +196,6 @@ function aggBook(tok: string): { b: Lvl[]; a: Lvl[] } | null {
 // ───────────────────────── лента сделок + стакан (WebSocket Polymarket) ─────────────────────────
 interface Trade { seq: number; t: number; px: number; sz: number; side: "BUY" | "SELL"; tokenId: string }
 const trades = new Map<string, Trade[]>();
-const orderFlow = new OrderFlowTracker(Number(process.env.DOM_LARGE_TRADE_USD ?? "500"));
 let seqCounter = 0;
 let ws: WebSocket | null = null;
 let wsOpen = false;
@@ -218,7 +209,6 @@ function pushTrade(tr: { t?: number; px: number; sz: number; side: "BUY" | "SELL
   if (!a) { a = []; trades.set(full.tokenId, a); }
   a.push(full);
   if (a.length > TRADE_CAP) a.splice(0, a.length - TRADE_CAP);
-  orderFlow.ingest(full.tokenId, { at: full.t, price: full.px, size: full.sz, side: full.side });
 }
 
 // ───── замер пауз по каждому стакану (только диагностика, на торговлю и отрисовку не влияет) ─────
@@ -490,30 +480,32 @@ function mockStep(): void {
 }
 
 // ───────────────────────── Chainlink: цены, по которым Polymarket считает итог ─────────────────────────
-// RTDS отключён Polymarket. Используем только PolyBolt и явно закрепляем provider=chainlink.
-// Нужны CLOB API credentials + Chainlink Data Streams API key (Username из Chainlink app).
+// 5-минутные up/down на Polymarket считаются по Chainlink (TWAP 60с). Откуда берём цены:
+//  1) PolyBolt  wss://ws-live-v2.polymarket.com/ws — нужны CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE
+//     (подойдут и POLY_API_KEY/SECRET/PASSPHRASE или POLYMARKET_API_KEY/SECRET/PASSPHRASE — те же, что у торгового бота)
+//  2) старый RTDS wss://ws-live-data.polymarket.com — без ключей, но Polymarket его отключает
 const BOLT_URL = "wss://ws-live-v2.polymarket.com/ws";
+const RTDS_URL = "wss://ws-live-data.polymarket.com";
 let PM_KEY = process.env.PM_API_KEY ?? process.env.POLY_API_KEY ?? process.env.POLYMARKET_API_KEY ?? process.env.CLOB_API_KEY ?? "";
 let PM_SECRET = process.env.PM_API_SECRET ?? process.env.POLY_API_SECRET ?? process.env.POLYMARKET_API_SECRET ?? process.env.CLOB_SECRET ?? process.env.CLOB_API_SECRET ?? "";
 let PM_PASS = process.env.PM_API_PASSPHRASE ?? process.env.POLY_API_PASSPHRASE ?? process.env.POLYMARKET_API_PASSPHRASE ?? process.env.CLOB_PASS_PHRASE ?? process.env.CLOB_API_PASSPHRASE ?? "";
-const CHAINLINK_API_KEY = process.env.CHAINLINK_API_KEY ?? process.env.POLYMARKET_CHAINLINK_API_KEY ?? process.env.CHAINLINK_DATA_STREAMS_API_KEY ?? "";
 const CL_TF = 300_000; // свечи 5 минут
 const MOCK_BASE: Record<string, number> = { BTC: 50000, ETH: 3000, SOL: 150, XRP: 2.4, DOGE: 0.2 };
-const CLS = COINS.map((c) => ({ short: c.short, bolt: c.short.toLowerCase() + "usd" }));
+const CLS = COINS.map((c) => ({ short: c.short, bolt: c.short.toLowerCase() + "usd", rtds: c.short.toLowerCase() + "/usd" }));
 const BOLT_MAP = new Map(CLS.map((c) => [c.bolt, c.short] as [string, string]));
+const RTDS_MAP = new Map(CLS.map((c) => [c.rtds, c.short] as [string, string]));
 
 interface Cndl { t: number; o: number; h: number; l: number; c: number }
-interface ClSt { candles: Cndl[]; ticks: Array<[number, number]>; tw: Array<[number, number]>; twOfficial: Array<[number, number]>; twRealAt: number; px: number | null; ts: number; at: number; ver: number }
+interface ClSt { candles: Cndl[]; ticks: Array<[number, number]>; tw: Array<[number, number]>; twRealAt: number; px: number | null; ts: number; at: number; ver: number }
 const clSt = new Map<string, ClSt>();
 function clS(short: string): ClSt {
   let s = clSt.get(short);
-  if (!s) { s = { candles: [], ticks: [], tw: [], twOfficial: [], twRealAt: 0, px: null, ts: 0, at: 0, ver: 0 }; clSt.set(short, s); }
+  if (!s) { s = { candles: [], ticks: [], tw: [], twRealAt: 0, px: null, ts: 0, at: 0, ver: 0 }; clSt.set(short, s); }
   return s;
 }
-let clMode = MOCK ? "mock" : "polybolt";
-let clOpen = false, clTickAt = 0, clErr = "";
-let clSock: WebSocket | null = null, clRetry: NodeJS.Timeout | null = null;
-const clSeq = new Map<string, number>();
+let clMode = MOCK ? "mock" : "";
+let clOpen = false, clTickAt = 0, clErr = "", clForceRtds = false;
+let clSock: WebSocket | null = null, clPing: NodeJS.Timeout | null = null, clRetry: NodeJS.Timeout | null = null;
 
 function pushTw(s: ClSt, t: number, v: number): void {
   const lt = s.tw[s.tw.length - 1];
@@ -530,14 +522,7 @@ function localTwap(s: ClSt, now: number): number | null {
     const b = i + 1 < s.ticks.length ? s.ticks[i + 1][0] : now;
     if (b > a) { area += s.ticks[i][1] * (b - a); cov += b - a; }
   }
-  // Do not fabricate a 60s TWAP from a short or stale sample.
-  const last = s.ticks[s.ticks.length - 1];
-  let anchor: [number, number] | undefined;
-  for (let i = s.ticks.length - 1; i >= 0; i--) {
-    if (s.ticks[i][0] <= t0) { anchor = s.ticks[i]; break; }
-  }
-  if (!anchor || !last || t0 - anchor[0] > 5_000 || now - last[0] > 5_000 || cov < 55_000) return null;
-  return area / cov;
+  return cov > 0 ? area / cov : null;
 }
 function clTick(short: string, px: number, tms: number): void {
   if (!(px > 0)) return;
@@ -573,37 +558,23 @@ function clTick(short: string, px: number, tms: number): void {
 }
 function clTw(short: string, v: number, tms: number): void {
   if (!(v > 0)) return;
-  if (v > 1e15) v /= 1e18;
+  if (v > 1e15) v /= 1e18; // старый формат TWAP: целое с 18 знаками
   if (!(tms > 1e11)) tms = Date.now();
   const s = clS(short);
+  s.twRealAt = Date.now();
   pushTw(s, tms, v);
-  const last = s.twOfficial[s.twOfficial.length - 1];
-  if (!last || tms > last[0]) {
-    s.twOfficial.push([tms, v]);
-    while (s.twOfficial.length > 2000) s.twOfficial.shift();
-    s.twRealAt = tms;
-  }
   s.ver++;
 }
-function nearestTwap(points: Array<[number, number]>, targetMs: number, maxDistanceMs = 5000): [number, number] | null {
-  let best: [number, number] | null = null, distance = Infinity;
-  for (const point of points) {
-    const d = Math.abs(point[0] - targetMs);
-    if (d < distance) { best = point; distance = d; }
-    if (point[0] > targetMs && d > distance) break;
-  }
-  return best && distance <= maxDistanceMs ? best : null;
-}
-let pmAt = 0, cbSock: WebSocket | null = null;
+let pmAt = 0, cbAt = 0, cbSock: WebSocket | null = null;
 const CB_MAP = new Map(COINS.map((c) => [c.short + "-USD", c.short] as [string, string]));
-const pmBy = new Map<string, number>(), cbAtBy = new Map<string, number>(), cbPx = new Map<string, number>(), cbOff = new Map<string, number>();
+const pmBy = new Map<string, number>(), cbPx = new Map<string, number>(), cbOff = new Map<string, number>();
 function clTickPm(short: string, px: number, tms: number): void {
   pmAt = Date.now(); pmBy.set(short, pmAt);
   const cb = cbPx.get(short);
-  if (cb && px > 0 && Date.now() - (cbAtBy.get(short) ?? 0) < 3000) cbOff.set(short, px - cb); // разница Chainlink − Coinbase
+  if (cb && px > 0 && Date.now() - cbAt < 3000) cbOff.set(short, px - cb); // разница Chainlink − Coinbase
   clTick(short, px, tms);
 }
-/** Независимый справочный поток Coinbase USD. Он никогда не заменяет Chainlink для расчёта результата. */
+/** Запасной источник цен: если Polymarket не отдаёт Chainlink (нужны API-ключи / поток отключён), берём Coinbase USD — он очень близок к Chainlink. */
 function connectCb(): void {
   if (MOCK) return;
   const sock = new WebSocket("wss://ws-feed.exchange.coinbase.com");
@@ -619,17 +590,14 @@ function connectCb(): void {
       if (j.type !== "ticker") return;
       const short = CB_MAP.get(String(j.product_id));
       if (!short) return;
-      cbAtBy.set(short, Date.now());
-      // Coinbase is an independent reference feed. Never mix it into Chainlink
-      // candles/TWAP because Polymarket settlement uses its designated oracle.
+      cbAt = Date.now();
       cbPx.set(short, Number(j.price));
+      if (Date.now() - (pmBy.get(short) ?? 0) < 5_000) return; // Polymarket жив — он главнее
+      clTick(short, Number(j.price) + (cbOff.get(short) ?? 0), Date.parse(j.time));
     } catch { /* */ }
   });
   const retry = (): void => { if (ping) clearInterval(ping); if (cbSock === sock) setTimeout(connectCb, 3000); };
-  ping = setInterval(() => {
-    const allStale = [...CB_MAP.values()].every((short) => Date.now() - (cbAtBy.get(short) ?? 0) > 30_000);
-    if (allStale) { try { sock.close(); } catch { /* */ } }
-  }, 10_000);
+  ping = setInterval(() => { if (Date.now() - cbAt > 30_000) { try { sock.close(); } catch { /* */ } } }, 10_000);
   sock.on("close", retry);
   sock.on("error", () => { try { sock.close(); } catch { /* */ } });
 }
@@ -641,89 +609,77 @@ function feedPts(short: string, p: any, fn: (s: string, v: number, t: number) =>
     fn(short, Number(p.full_accuracy_value ?? p.value ?? p.price), Number(p.timestamp));
   }
 }
-function handleCl(raw: string, sock: WebSocket): void {
+function handleCl(raw: string, sock: WebSocket, bolt: boolean): void {
   if (!raw || raw === "PONG") return;
   let j: any;
   try { j = JSON.parse(raw); } catch { return; }
   for (const m of Array.isArray(j) ? j : [j]) {
-    if (m.op === "authed") {
-      const subscriptions = CLS.flatMap((c) => [
-        { channel: "price.crypto", filter: { symbol: c.bolt, provider: "chainlink" } },
-        { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60, provider: "chainlink" } },
-      ]);
-      sock.send(JSON.stringify({ op: "subscribe", rid: "s1", subscriptions }));
-      continue;
-    }
-    if (m.op === "error") {
-      clErr = `PolyBolt: ${m.code ?? "ошибка"}${m.channel ? " (" + m.channel + ")" : ""}`;
-      if (["auth_invalid", "auth_required", "provider_required", "provider_api_key_required"].includes(String(m.code))) {
-        try { sock.close(); } catch { /* */ }
+    if (bolt) {
+      if (m.op === "authed") {
+        sock.send(JSON.stringify({
+          op: "subscribe", rid: "s1",
+          subscriptions: CLS.flatMap((c) => [
+            { channel: "price.crypto", filter: { symbol: c.bolt } },
+            { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60 } },
+          ]),
+        }));
+        continue;
       }
-      continue;
-    }
-    if (m.op) continue;
-    const p = m.payload;
-    if (!p || Array.isArray(p)) continue;
-    const channel = String(m.channel ?? "");
-    const short = BOLT_MAP.get(String(p.symbol ?? "").toLowerCase());
-    if (!short || (channel !== "price.crypto" && channel !== "price.crypto.twap")) continue;
-    // Detect dropped/out-of-order channel frames. Reconnect forces fresh snapshots instead of silently using a broken series.
-    const seqKey = channel;
-    const seq = Number(m.seq);
-    if (m.snapshot === true) clSeq.delete(seqKey);
-    const previous = clSeq.get(seqKey);
-    if (Number.isFinite(seq) && seq > 0) {
-      if ((Number(m.dropped) || 0) > 0 || (previous !== undefined && seq > previous + 1)) {
-        clErr = `PolyBolt: потеря данных ${channel} (${previous} → ${seq}), переподключаюсь`;
-        clSeq.clear();
-        try { sock.close(); } catch { /* */ }
-        return;
+      if (m.op === "error") {
+        clErr = `PolyBolt: ${m.code}${m.channel ? " (" + m.channel + ")" : ""}`;
+        if (m.code === "auth_invalid" || m.code === "auth_required") { clForceRtds = true; try { sock.close(); } catch { /* */ } }
+        continue;
       }
-      if (previous === undefined || seq > previous) clSeq.set(seqKey, seq);
+      if (m.op) continue;
+      const p = m.payload;
+      if (!p || Array.isArray(p)) continue;
+      const short = BOLT_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.channel === "price.crypto") feedPts(short, p, clTickPm);
+      else if (m.channel === "price.crypto.twap") feedPts(short, p, clTw);
+    } else {
+      const p = m.payload;
+      if (!p) continue;
+      const short = RTDS_MAP.get(String(p.symbol ?? "").toLowerCase());
+      if (!short) continue;
+      if (m.topic === "crypto_prices_chainlink") feedPts(short, p, clTickPm);
+      else if (m.topic === "crypto_prices_twap_sixty") feedPts(short, p, clTw);
     }
-    // A provider pin is mandatory for correctness; reject any explicitly non-Chainlink payload.
-    if (p.source && String(p.source).toLowerCase() !== "chainlink") {
-      clErr = `Ожидался Chainlink, получен ${p.source} (${short})`;
-      continue;
-    }
-    if (channel === "price.crypto") feedPts(short, p, clTickPm);
-    else feedPts(short, p, clTw);
   }
 }
 function connectCl(): void {
   if (MOCK) return;
   if (clRetry) { clearTimeout(clRetry); clRetry = null; }
-  if (!(PM_KEY && PM_SECRET && PM_PASS)) {
-    clMode = "polybolt";
-    clOpen = false;
-    clErr = "нет CLOB API credentials: задай CLOB_API_KEY / CLOB_API_SECRET / CLOB_API_PASSPHRASE";
-    clRetry = setTimeout(connectCl, 5000);
-    return;
-  }
-  if (!CHAINLINK_API_KEY) {
-    clMode = "polybolt";
-    clOpen = false;
-    clErr = "нет CHAINLINK_API_KEY (Chainlink Data Streams Username) — Chainlink-поток не авторизован";
-    clRetry = setTimeout(connectCl, 10_000);
-    return;
-  }
-  clSeq.clear();
-  const sock = new WebSocket(BOLT_URL);
+  const haveKeys = !!(PM_KEY && PM_SECRET && PM_PASS);
+  const bolt = haveKeys && !clForceRtds;
+  clMode = bolt ? "polybolt" : "rtds";
+  const sock = new WebSocket(bolt ? BOLT_URL : RTDS_URL);
   clSock = sock;
   sock.on("open", () => {
     clOpen = true;
-    sock.send(JSON.stringify({
-      op: "auth", rid: "a1",
-      auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS },
-      chainlink_api_key: CHAINLINK_API_KEY,
-    }));
-    console.log("[dom] Chainlink: PolyBolt подключён, ожидаю auth и Chainlink snapshot");
+    if (bolt) {
+      sock.send(JSON.stringify({ op: "auth", rid: "a1", auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS } }));
+    } else {
+      sock.send(JSON.stringify({
+        action: "subscribe",
+        subscriptions: CLS.flatMap((c) => [
+          { topic: "crypto_prices_chainlink", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+          { topic: "crypto_prices_twap_sixty", type: "*", filters: JSON.stringify({ symbol: c.rtds }) },
+        ]),
+      }));
+      clPing = setInterval(() => { try { sock.send("PING"); } catch { /* */ } }, 5000);
+    }
+    console.log(`[dom] Chainlink: подключено (${clMode})`);
   });
-  sock.on("message", (d) => { try { handleCl(d.toString(), sock); } catch (e) { clErr = "PolyBolt parse: " + (e as Error).message; } });
+  sock.on("message", (d) => { try { handleCl(d.toString(), sock, bolt); } catch { /* */ } });
   const retry = (): void => {
     clOpen = false;
+    if (clPing) clearInterval(clPing);
     if (clSock !== sock) return;
-    if (!clTickAt || Date.now() - clTickAt > 15_000) clErr ||= "PolyBolt не отдаёт свежие Chainlink-цены";
+    if (!clTickAt || Date.now() - clTickAt > 15_000) {
+      if (!clErr) clErr = bolt ? "PolyBolt не отдаёт цены" : (haveKeys ? "RTDS не отвечает" : "RTDS не отдаёт цены (Polymarket его отключает). Задай CLOB API-ключи: PM_API_KEY, PM_API_SECRET, PM_API_PASSPHRASE");
+      if (!bolt && haveKeys) clForceRtds = false; // пробуем снова PolyBolt
+    }
     clRetry = setTimeout(connectCl, 2500);
   };
   sock.on("close", retry);
@@ -731,29 +687,14 @@ function connectCl(): void {
 }
 // если поток завис (подключен, но тишина) — переподключаемся
 setInterval(() => {
-  if (MOCK || !clOpen) return;
-  const stale = CLS.find((c) => {
-    const at = clS(c.short).at;
-    return at > 0 && Date.now() - at > 20_000;
-  });
-  if (stale) {
-    clErr = `PolyBolt: нет свежего Chainlink spot ${stale.short} больше 20 секунд, переподключаюсь`;
-    try { clSock?.close(); } catch { /* */ }
-  }
+  if (!MOCK && clOpen && clTickAt && Date.now() - clTickAt > 20_000) { try { clSock?.close(); } catch { /* */ } }
 }, 5000);
 
 function clStatus(short: string): any {
   const s = clS(short);
   const fresh = MOCK || (s.at > 0 && Date.now() - s.at < 8000);
-  const cbAge = Date.now() - (cbAtBy.get(short) ?? 0);
-  const cbFresh = cbAge < 10_000 && (cbPx.get(short) ?? 0) > 0;
-  return {
-    mode: clMode || "—", ok: fresh,
-    err: fresh ? "" : (clErr || "ждём данные Chainlink от Polymarket…"),
-    twReal: Date.now() - s.twRealAt < 8000,
-    lag: s.at && s.ts ? Math.max(0, s.at - s.ts) : null,
-    reference: cbFresh ? { name: "Coinbase USD", px: cbPx.get(short), ageMs: cbAge } : null,
-  };
+  const viaCb = !MOCK && Date.now() - (pmBy.get(short) ?? 0) > 5_000 && Date.now() - cbAt < 10_000;
+  return { mode: viaCb ? "Coinbase USD (замена Chainlink)" : (clMode || "—"), ok: fresh, err: fresh ? "" : (clErr || "ждём данные от Polymarket…"), twReal: Date.now() - s.twRealAt < 8000, lag: s.at && s.ts ? Math.max(0, s.at - s.ts) : null };
 }
 
 function mockCl(): void {
@@ -802,7 +743,7 @@ setInterval(() => {
 }, 15);
 
 // ───────────────────────── поток в браузер (SSE) ─────────────────────────
-interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number; mm?: number; heatAt?: number }
+interface Stream { key: string; pin: string; slug: string; lastSeq: number; sig: string; tick: number; lastErr: number; res: http.ServerResponse; prev?: Map<string, Map<number, number>>; sk?: number; stall?: number; mm?: number }
 
 function profile(tok: string, openMs: number): Array<[number, number, number]> {
   const m = new Map<number, [number, number]>();
@@ -852,28 +793,11 @@ function streamTick(st: Stream): void {
   kickBinance(mk);
 
   const bs = binSnap.get(mk.key);
-  const oracleState = clS(mk.short);
-  const now = Date.now();
-  const oracleOpenTwap = nearestTwap(oracleState.twOfficial, mk.openMs, 5000);
-  const latestTwap = oracleState.twOfficial[oracleState.twOfficial.length - 1] ?? null;
-  const closingTwap = now >= mk.m.closeTimeMs ? nearestTwap(oracleState.twOfficial, mk.m.closeTimeMs, 5000) : null;
-  const oraclePoint = now >= mk.m.closeTimeMs ? closingTwap : latestTwap;
-  const oracleAge = oraclePoint ? Math.abs(now >= mk.m.closeTimeMs ? mk.m.closeTimeMs - oraclePoint[0] : now - oraclePoint[0]) : null;
-  const oracleFresh = MOCK || (!!oraclePoint && oracleAge !== null && oracleAge <= (now >= mk.m.closeTimeMs ? 5000 : 8000));
   const msg: any = {
-    now, slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
-    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((now - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag, gap: pmGap, rs: resyncN },
+    now: Date.now(), slug: mk.m.eventSlug, open: mk.openMs, close: mk.m.closeTimeMs, title: mk.m.title, coin: mk.short, w: mk.w,
+    feed: { ws: MOCK ? true : wsOpen, last: wsLastEvent ? Math.round((Date.now() - wsLastEvent) / 1000) : null, ping: pmPing, mps: msgRate, lag: loopLag, gap: pmGap, rs: resyncN },
     nav: pk.nav,
     bin: bs ? { px: bs.px, open: bs.openMs === mk.openMs ? bs.open : null } : null,
-    oracle: {
-      source: "Chainlink TWAP 60s",
-      px: oracleFresh ? (MOCK ? oracleState.px : oraclePoint?.[1] ?? null) : null,
-      open: MOCK ? oracleState.px : oracleOpenTwap?.[1] ?? null,
-      at: oraclePoint?.[0] ?? null,
-      openAt: oracleOpenTwap?.[0] ?? null,
-      ageMs: oracleAge,
-      fresh: oracleFresh && (MOCK || !!oracleOpenTwap),
-    },
   };
   if (reset) msg.reset = true;
   checkMismatch(up);
@@ -886,13 +810,6 @@ function streamTick(st: Stream): void {
   if (stalls?.length) { msg.stalls = stalls; st.stall = stalls[stalls.length - 1].id; }
 
   const bu = aggBook(up), bd = aggBook(dn);
-  if (bu) orderFlow.updateBook(up, { bids: bu.b.map(([price, size]) => ({ price: price / 100, size })), asks: bu.a.map(([price, size]) => ({ price: price / 100, size })) });
-  if (bd) orderFlow.updateBook(dn, { bids: bd.b.map(([price, size]) => ({ price: price / 100, size })), asks: bd.a.map(([price, size]) => ({ price: price / 100, size })) });
-  msg.flow = { up: orderFlow.snapshot(up), down: orderFlow.snapshot(dn) };
-  if (now - (st.heatAt ?? 0) >= 1000) {
-    msg.flow.heat = { up: orderFlow.heatmap(up), down: orderFlow.heatmap(dn) };
-    st.heatAt = now;
-  }
   const sig = JSON.stringify([bu, bd]);
   if (sig !== st.sig) {
     st.sig = sig;
@@ -947,9 +864,6 @@ body.real{box-shadow:inset 0 0 0 3px #e0314b}
 .sp{flex:1}.mut{color:var(--mut)}.upl{color:var(--upc)}.dnl{color:var(--dnc)}.pos{color:var(--pos)}.neg{color:var(--neg)}
 .head{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin-bottom:6px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px}
 .head b{font-size:14px}
-.flowbar{display:flex;flex-wrap:wrap;gap:5px 14px;align-items:center;margin:0 0 6px;padding:5px 9px;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--mut);font-size:11px}
-.flowbar b{color:var(--tx);font-size:10px;letter-spacing:.08em}
-.flowbar .metric{white-space:nowrap}.flowbar .good{color:var(--upc)}.flowbar .bad{color:var(--neg)}.flowbar .neutral{color:var(--tx)}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
 @media (max-width:760px){body:not(.embed) .grid{grid-template-columns:minmax(0,1fr)}}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:6px;overflow:hidden}
@@ -1004,7 +918,7 @@ canvas{user-select:none;-webkit-user-select:none}
 #fin{flex:0 1 62%!important}#fStat{order:99}
 /* режим двух монет */
 body.embed{padding:3px 6px}body.embed .top{gap:3px 4px;margin-bottom:2px}body.embed .btn{padding:1px 6px;font-size:11px}
-body.embed #realBar,body.embed #stat,body.embed #heatPanel{display:none!important}body.embed .info{margin-bottom:3px}body.embed .info>div{padding:2px 8px!important}
+body.embed #realBar,body.embed #stat{display:none}body.embed .info{margin-bottom:3px}body.embed .info>div{padding:2px 8px!important}
 body.embed .foot{height:74px;padding:2px 6px}body.embed .frow{margin:1px 0}
 body.embed #bMode,body.embed #bPal,body.embed #bProf,body.embed #bDens,body.embed #bMinus,body.embed #bPlus,body.embed #bZm,body.embed #bZp{display:none}
 body.embed .seg:has(#bMinus),body.embed .seg:has(#bZm){display:none}
@@ -1058,12 +972,10 @@ body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
   <span class="seg"><button class="btn" id="bRm">−</button><button class="btn" id="bRp">+</button><span class="mut">строки</span></span>
   <span class="seg"><button class="btn" id="bZm">−</button><button class="btn" id="bZp">+</button><span class="mut">зона</span></span>
   <span class="sp"></span><span class="mut" id="stat"></span>
-  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bDirect" title="брать картинку стакана напрямую у Polymarket"></button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v18</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
+  <button class="btn" id="bPrev" title="предыдущее окно">◀ окно</button><button class="btn" id="bNext" title="следующее окно">окно ▶</button><button class="btn" id="bDirect" title="брать картинку стакана напрямую у Polymarket"></button><button class="btn" id="bLive" title="вернуться к идущему окну и дальше переключаться само">авто</button><button class="btn" id="bSnd" title="звук входа/выхода">🔊</button><b id="bal" class="mut" title="свободные деньги на счёте Polymarket"></b><button class="btn realb" id="bReal">РЕАЛ: выкл</button><button class="btn" id="bHelp">? справка</button><b class="mut" title="версия файла">v17</b><button class="btn" id="theme">☾/☀</button><button class="btn" id="bDual">BTC+ETH</button><button class="btn" id="bDir">⇆</button>
 </div>
 <div class="info"><div class="fin" id="fin"><span class="mut" id="fLbl">ФИНРЕЗ</span><b class="finbig" id="fTot"></b><span id="fReal"></span><span id="fUn"></span><span class="mut" id="fStat"></span><button class="btn sm" id="finReset">обнулить</button><button class="btn sm" id="bStats">📈 статистика</button><button class="btn sm" id="bLog">📋 копировать логи</button></div>
-<div class="head" id="head">Загрузка…</div>
-<div class="flowbar" id="flowbar"><b>ORDER FLOW</b><span>ожидание данных…</span></div></div>
-<div id="heatPanel"><div class="heatHead"><b>LIQUIDITY HEATMAP · 60s</b><span class="mut">UP book · bids / asks</span><button class="btn sm" id="heatClose">закрыть</button></div><canvas id="heatCanvas"></canvas></div>
+<div class="head" id="head">Загрузка…</div></div>
 <div id="realBar">🔴 РЕАЛ ВКЛЮЧЁН — ордера уходят на биржу настоящими деньгами</div>
 <div class="main" id="main">
 <div class="grid">
@@ -1161,7 +1073,6 @@ el("bDual").textContent=EMB?"1 монета":"BTC+ETH";el("bDir").style.display=
 el("bDual").onclick=function(){top.location.href=(EMB?"/":"/dual")+"?t="+encodeURIComponent(tk)};
 el("bDir").onclick=function(){var b=parent.document.body,d=b.style.flexDirection==="row"?"column":"row";b.style.flexDirection=d;try{localStorage.setItem("dualDir2",d)}catch(e){}};
 el("bHelp").onclick=function(){el("help").classList.toggle("show")};
-el("heatClose").onclick=function(){el("heatPanel").classList.remove("show")};
 function allW(f){f(window);if(EMB)try{for(var i=0;i<parent.frames.length;i++)if(parent.frames[i]!==window)f(parent.frames[i])}catch(e){}}
 function navWin(a){if(a==="live"){PIN="";connect()}else if(NAV&&NAV[a]){PIN=NAV[a];connect()}}
 function setWin(x){win=x;PIN="";save();drawBtns();connect()}
@@ -1421,18 +1332,17 @@ function paperOnTrade(tok,side,q,sz){
   S.orders=S.orders.filter(function(o){return o.rem>0.0001});
   psave();
 }
-// окно закрылось: используем официальный Chainlink TWAP 60s; без него mid — только оценка
+// окно закрылось: позиции рассчитываются по итогу (Binance: цена в конце окна против цены на открытии)
 function paperSettle(S){
   var upWins=null;
-  // Settlement reference is the Polymarket Chainlink feed, never Binance/Coinbase.
-  if(S.lastOracle&&S.lastOracle.px&&S.lastOracle.open&&Date.now()-(S.lastOracle.receivedAt||0)<=10_000)upWins=S.lastOracle.px>=S.lastOracle.open;
+  if(S.lastBin&&S.lastBin.px&&S.lastBin.open)upWins=S.lastBin.px>=S.lastBin.open;
   var did=false;
   ["Up","Down"].forEach(function(t){
     var p=S.pos[t];
     if(p.n!==0){did=true;var px=upWins===null?S.mid[t]:((t==="Up")===upWins?100:0);applyFill(S,t,p.n>0?"SELL":"BUY",px,Math.abs(p.n),"расчёт")}
   });
   S.orders=[];S.rl={Up:0,Down:0};S.tpsl={Up:{tp:null,sl:null},Down:{tp:null,sl:null}};S.pend=[];psave();
-  if(did)toast(upWins===null?"Нет точного Chainlink TWAP на закрытии: бумажная позиция закрыта по mid (оценка)":"Окно закрыто — бумажный результат рассчитан по Chainlink TWAP 60s");
+  if(did)toast("Окно закрылось — позиции рассчитаны по итогу");
 }
 function chaseOn(){try{return localStorage.getItem("chase1")==="1"}catch(e){return false}}
 var AUTO={on:false,tp:10,sl:10},AUTOF={};
@@ -1714,44 +1624,6 @@ function logMismatch(m){
     d=(b.length?Math.max.apply(null,b)/10:"?")+"/"+(a.length?Math.min.apply(null,a)/10:"?")+" (обновлялся "+(Date.now()-DB.at)+" мс назад)"}
   m.mm.forEach(function(t){logLine("‼ РАСХОЖДЕНИЕ | "+coin+" | "+t+" | прямой в браузере "+d+" | на экране "+(DB.active?"прямой":"серверный")+" "+(V.Up.have?V.Up.bb+"/"+V.Up.ba:"?"))});
 }
-function renderFlow(flow){
-  var root=el("flowbar");if(!root||!flow)return;
-  function signed(n){n=Number(n)||0;return(n>=0?"+":"")+n.toFixed(1)}
-  function pct(n){return((Number(n)||0)*100).toFixed(1)+"%"}
-  function one(name,x){
-    if(!x)return "";
-    var cls=x.delta60s>0?"good":(x.delta60s<0?"bad":"neutral");
-    return '<span class="metric"><b>'+name+'</b> Δ60s <span class="'+cls+'">'+signed(x.delta60s)+'</span> USD</span>'+
-      '<span class="metric">CVD 5m <span class="'+(x.cvd5m>=0?"good":"bad")+'">'+signed(x.cvd5m)+'</span></span>'+
-      '<span class="metric">imb <span class="'+(x.imbalance>=0?"good":"bad")+'">'+pct(x.imbalance)+'</span></span>'+
-      '<span class="metric">spread '+(x.spread===null?"—":(x.spread*100).toFixed(1)+"¢")+'</span>'+
-      '<span class="metric">large '+x.largeTrades60s+'</span>'+
-      '<span class="metric">pull B/A $'+(x.pulledBidUsd||0).toFixed(0)+' / $'+(x.pulledAskUsd||0).toFixed(0)+'</span>'+
-      '<span class="metric">depth Δ10/30/60s B/A '+(x.bidDepthDelta10s>=0?'+':'')+x.bidDepthDelta10s.toFixed(0)+'/'+(x.bidDepthDelta30s>=0?'+':'')+x.bidDepthDelta30s.toFixed(0)+'/'+(x.bidDepthDelta60s>=0?'+':'')+x.bidDepthDelta60s.toFixed(0)+' · '+(x.askDepthDelta10s>=0?'+':'')+x.askDepthDelta10s.toFixed(0)+'/'+(x.askDepthDelta30s>=0?'+':'')+x.askDepthDelta30s.toFixed(0)+'/'+(x.askDepthDelta60s>=0?'+':'')+x.askDepthDelta60s.toFixed(0)+'</span>'+
-      '<span class="metric">pressure '+Math.round(x.pressure)+'/100</span>';
-  }
-  root.innerHTML='<b>ORDER FLOW</b>'+one("UP",flow.up)+'<span class="mut">│</span>'+one("DOWN",flow.down)+'<button class="btn sm" id="bHeat">heatmap 60s</button>';
-  root.onclick=function(ev){var t=ev.target;if(t&&t.closest&&t.closest("#bHeat")){el("heatPanel").classList.add("show");drawHeat();}};
-}
-var LAST_HEAT=null;
-function drawHeat(){
-  var panel=el("heatPanel"),cv=el("heatCanvas");if(!panel||!cv||!LAST_HEAT)return;
-  var cols=LAST_HEAT.up||[];if(!cols.length)return;
-  var dpr=window.devicePixelRatio||1,w=Math.max(1,cv.clientWidth),h=Math.max(1,cv.clientHeight);
-  cv.width=Math.floor(w*dpr);cv.height=Math.floor(h*dpr);
-  var ctx=cv.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
-  var max=1;cols.forEach(function(c){(c.bids||[]).concat(c.asks||[]).forEach(function(l){max=Math.max(max,Number(l.size)||0)})});
-  var left=42,top=8,right=8,bottom=20,gw=w-left-right,gh=h-top-bottom,cw=gw/cols.length,rh=gh/99;
-  // Price axis is 1–99¢. Each column is a one-second sample; brighter cells mean more displayed size.
-  for(var x=0;x<cols.length;x++){
-    var c=cols[x];
-    (c.bids||[]).forEach(function(l){var p=Math.max(1,Math.min(99,Math.round(Number(l.price)*100))),v=Math.max(0,Number(l.size)||0);var a=Math.min(.9,Math.log1p(v)/Math.log1p(max));ctx.fillStyle="rgba(35,190,125,"+a+")";ctx.fillRect(left+x*cw,top+(99-p)*rh,Math.max(1,cw+.3),Math.max(1,rh));});
-    (c.asks||[]).forEach(function(l){var p=Math.max(1,Math.min(99,Math.round(Number(l.price)*100))),v=Math.max(0,Number(l.size)||0);var a=Math.min(.9,Math.log1p(v)/Math.log1p(max));ctx.fillStyle="rgba(230,83,94,"+a+")";ctx.fillRect(left+x*cw,top+(99-p)*rh,Math.max(1,cw+.3),Math.max(1,rh));});
-  }
-  ctx.fillStyle=getComputedStyle(document.body).getPropertyValue("--mut")||"#888";ctx.font="10px sans-serif";ctx.textAlign="right";
-  [99,75,50,25,1].forEach(function(p){var y=top+(99-p)*rh+8;ctx.fillText(p+"¢",left-6,y)});
-  ctx.textAlign="left";ctx.fillText("−60s",left, h-4);ctx.textAlign="right";ctx.fillText("now",w-right,h-4);
-}
 function onMsg(m){
   if(m.err){el("head").textContent=m.err;return}
   skew=m.now-Date.now();
@@ -1762,13 +1634,10 @@ function onMsg(m){
     if(S.slug&&S.slug!==m.slug)paperSettle(S);
     S.slug=m.slug;
     if(m.bin&&m.bin.px&&m.bin.open)S.lastBin={px:m.bin.px,open:m.bin.open};
-    if(m.oracle&&m.oracle.fresh&&m.oracle.px&&m.oracle.open)S.lastOracle={px:m.oracle.px,open:m.oracle.open,source:m.oracle.source,at:m.oracle.at,receivedAt:m.now};
   }
   if(m.reset){clearAll();RAW={}}
   freeze(m);logStalls(m);logMismatch(m);
   M={title:m.title,coin:m.coin,openMs:m.open,closeMs:m.close,slug:m.slug};NAV=m.nav||null;BIN=m.bin;FEED=m.feed;
-  renderFlow(m.flow);
-  if(m.flow&&m.flow.heat){LAST_HEAT=m.flow.heat;if(el("heatPanel").classList.contains("show"))drawHeat();}
   var su=m.du?merge("Up",m.du):null,sd=m.dd?merge("Down",m.dd):null; // серверный стакан держим всегда — это запасной путь
   directNeed(m.ids);
   if(!directFresh()){
@@ -2361,8 +2230,6 @@ function ui(){
   var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
   el("bPrev").textContent="◀";el("bNext").textContent="▶";
   bar.appendChild(el("coins"));bar.appendChild(el("wins"));bar.appendChild(mid);bar.appendChild(right);
-  // Keep Order Flow visible: the legacy layout hides .info below, so move this panel out first.
-  bar.parentNode.insertBefore(el("flowbar"), bar.nextSibling);
   [].slice.call(top.children).forEach(function(n){if(!n.classList.contains("sp"))menu.appendChild(n)});
   menu.appendChild(el("fin"));menu.appendChild(el("head"));
   top.style.display="none";document.querySelector(".info").style.display="none";
@@ -2595,7 +2462,6 @@ buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(
 // Если страницу закрыли (нет опроса 20 с) — реал сам выключается.
 const LIVE_ENV = process.env.DOM_LIVE === "on";
 const MAX_USD = Number(process.env.DOM_MAX_USD ?? "10");
-const MAX_EXPOSURE_USD = Number(process.env.DOM_MAX_EXPOSURE_USD ?? "50");
 let clobSvc: any = null;
 let sideEnum: any = { BUY: "BUY", SELL: "SELL" };
 let liveErr = LIVE_ENV ? "подключаюсь к бирже…" : "выключено (задай DOM_LIVE=on)";
@@ -2661,22 +2527,6 @@ const settled = new Set<string>();
 let posVal: number | null = null; // стоимость открытых позиций на счёте, $
 let liveQ: Promise<unknown> = Promise.resolve();
 const tokQ = new Map<string, Promise<unknown>>();
-function runBuy<T>(fn: () => Promise<T>): Promise<T> {
-  const p = liveQ.then(fn, fn);
-  liveQ = p.catch(() => undefined);
-  return p;
-}
-function currentExposureUsd(): number {
-  const positions = [...lPos.values()].reduce((sum, p) => sum + (p.n > 0 ? p.n * p.avg : 0), 0);
-  const openBuys = lOrders.filter((o) => o.side === "BUY").reduce((sum, o) => sum + Math.max(0, o.sz - o.matched) * o.q / 100, 0);
-  return positions + openBuys;
-}
-function assertExposure(incomingUsd: number): void {
-  const current = currentExposureUsd();
-  if (MAX_EXPOSURE_USD > 0 && current + incomingUsd > MAX_EXPOSURE_USD + 1e-9) {
-    throw new Error(`лимит общей экспозиции $${MAX_EXPOSURE_USD}: сейчас $${current.toFixed(2)}, новая заявка ~$${incomingUsd.toFixed(2)}`);
-  }
-}
 /** Ордера по одному токену идут строго по очереди, а по разным (Up и Down) — одновременно: выход из двух поз не ждёт друг друга. */
 function runTok<T>(tokKey: string, fn: () => Promise<T>): Promise<T> {
   const prev = tokQ.get(tokKey) ?? Promise.resolve();
@@ -2715,73 +2565,6 @@ const MIN_LIM = 5; // минимальная лимитка на бирже, ш�
 const lPend: LPend[] = [];
 let pendSeq = 0;
 const lTrig = new Map<string, { tp: number | null; sl: number | null; tok: "Up" | "Down"; key: string; slug: string }>();
-const TERMINAL_STATE_FILE = process.env.DOM_STATE_FILE ?? "dom-terminal-state.json";
-let unresolvedOrderIds: string[] = [];
-function saveTerminalState(): void {
-  try {
-    writeJsonFileAtomic(TERMINAL_STATE_FILE, {
-      version: 2,
-      savedAt: Date.now(),
-      triggers: [...lTrig.entries()].map(([tokenId, trigger]) => ({ tokenId, ...trigger })),
-      pending: lPend.map((o) => ({ ...o })),
-      openOrderIds: [...new Set([...unresolvedOrderIds, ...lOrders.map((o) => o.id)])],
-    });
-  } catch (e) {
-    console.log("[dom] состояние терминала не сохранилось:", (e as Error).message);
-  }
-}
-async function restoreTerminalTriggers(): Promise<void> {
-  const saved = readJsonFile<any>(TERMINAL_STATE_FILE, null);
-  if (!saved || ![1, 2].includes(saved.version)) return;
-  unresolvedOrderIds = Array.isArray(saved.openOrderIds) ? [...new Set(saved.openOrderIds.map((x: unknown) => String(x)).filter((x: string) => x.length > 0))] : [];
-  for (const item of Array.isArray(saved.triggers) ? saved.triggers : []) {
-    if (!item || typeof item.tokenId !== "string" || !item.slug ||
-        !["Up", "Down"].includes(item.tok)) continue;
-    const tp = item.tp === null ? null : Number(item.tp);
-    const sl = item.sl === null ? null : Number(item.sl);
-    if ((tp !== null && !(tp >= 1 && tp <= 99)) || (sl !== null && !(sl >= 1 && sl <= 99))) continue;
-    lTrig.set(item.tokenId, { tp, sl, tok: item.tok, key: String(item.key ?? ""), slug: String(item.slug) });
-  }
-  if (Array.isArray(saved.pending)) {
-    for (const item of saved.pending) {
-      if (!item || typeof item.slug !== "string" || !["Up", "Down"].includes(item.tok)) continue;
-      const mk = mktAll.get(item.slug);
-      if (!mk || mk.m.closeTimeMs <= Date.now()) continue;
-      const tok: "Up" | "Down" = item.tok;
-      const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
-      const q = Math.round(Number(item.q)), n = Math.floor(Number(item.n));
-      const side = item.side === "SELL" ? "SELL" : "BUY";
-      if (item.tokenId !== tokenId || !(q >= 1 && q <= 99) || !(n >= 1 && n <= 5000)) continue;
-      const id = Math.max(1, Math.floor(Number(item.id) || ++pendSeq));
-      pendSeq = Math.max(pendSeq, id);
-      if (lPend.some((o) => o.slug === mk.m.eventSlug && o.tok === tok && o.q === q && o.side === side)) continue;
-      lPend.push({ id, slug: mk.m.eventSlug, key: mk.key, tok, tokenId, q, n, side, dir: item.dir === "up" ? "up" : "down" });
-    }
-  }
-  if (lTrig.size) console.log(`[dom] восстановлено TP/SL-триггеров: ${lTrig.size}`);
-  if (lPend.length) console.log(`[dom] восстановлено отложенных триггеров: ${lPend.length} (сработают только после ручного включения РЕАЛ)`);
-  // GTC orders survive a process restart at the exchange. Do not leave them orphaned:
-  // cancel only order IDs that this terminal itself persisted before the restart.
-  if (clobSvc && unresolvedOrderIds.length) {
-    for (const id of [...unresolvedOrderIds]) {
-      try {
-        const remote: any = await clobSvc.getOrder(id);
-        const status = String(remote?.status ?? "").toUpperCase();
-        const matched = Number(remote?.size_matched ?? 0);
-        const size = Number(remote?.original_size ?? remote?.size ?? 0);
-        const terminal = status.startsWith("CANCEL") || status === "MATCHED" || status === "EXPIRED" || (size > 0 && matched >= size - 1e-9);
-        if (!terminal) {
-          await clobSvc.cancelOrders([id]);
-          console.log(`[dom] после перезапуска снята оставшаяся лимитка терминала ${id.slice(0, 10)}…`);
-        }
-        unresolvedOrderIds = unresolvedOrderIds.filter((x) => x !== id);
-      } catch (e) {
-        console.log(`[dom] не удалось проверить/снять прежнюю лимитку ${id.slice(0, 10)}…: ${(e as Error).message}`);
-      }
-    }
-  }
-  saveTerminalState();
-}
 interface LEv { id: number; kind: string; msg: string }
 const lEvents: LEv[] = [];
 let evSeq = 0;
@@ -2856,7 +2639,7 @@ function connectUser(): void {
           pushEv(o.side === "BUY" ? "in" : "out", `Лимитка исполнена: ${o.tok} ${(m - o.matched).toFixed(2)} @ ${o.q}¢`);
           o.matched = m;
         }
-        if (e.type === "CANCELLATION" || o.matched >= o.sz - 1e-9) { lOrders.splice(lOrders.indexOf(o), 1); saveTerminalState(); }
+        if (e.type === "CANCELLATION" || o.matched >= o.sz - 1e-9) lOrders.splice(lOrders.indexOf(o), 1);
       }
     } catch { /* PONG */ }
   });
@@ -2893,10 +2676,9 @@ async function initLive(): Promise<void> {
       try {
         const cr = clobSvc.getApiCreds?.();
         if (cr?.key && cr?.secret && cr?.passphrase) {
-          PM_KEY = cr.key; PM_SECRET = cr.secret; PM_PASS = cr.passphrase; clErr = "";
-          console.log("[dom] Chainlink: CLOB API credentials получены из торгового клиента");
+          PM_KEY = cr.key; PM_SECRET = cr.secret; PM_PASS = cr.passphrase; clForceRtds = false; clErr = "";
+          console.log("[dom] Chainlink: беру API-ключи от торгового доступа");
           try { clSock?.close(); } catch { /* */ }
-          connectCl();
         }
       } catch { /* */ }
     }
@@ -2960,14 +2742,9 @@ async function syncPositions(): Promise<void> {
       const loc = lPos.get(id);
       if (!loc || loc.n <= 0 || Math.abs(loc.n - size) > 0.005) lPos.set(id, { n: size, avg: loc && loc.n > 0 ? loc.avg : (avg > 0 && avg < 1 ? avg : 0.5), rlp: loc && loc.n > 0 ? loc.rlp : 0 });
     }
-    let triggersChanged = false;
     for (const [id, p] of [...lPos]) {
-      if (p.n > 0 && known.has(id) && !seen.has(id) && Date.now() - (lastFillAt.get(id) ?? 0) > 20_000) {
-        lPos.set(id, { n: 0, avg: 0 });
-        triggersChanged = lTrig.delete(id) || triggersChanged;
-      }
+      if (p.n > 0 && known.has(id) && !seen.has(id) && Date.now() - (lastFillAt.get(id) ?? 0) > 20_000) { lPos.set(id, { n: 0, avg: 0 }); lTrig.delete(id); }
     }
-    if (triggersChanged) saveTerminalState();
     if (!posSyncOk) { posSyncOk = true; console.log("[dom] позиции синхронизируются со счётом Polymarket"); }
   } catch { /* */ }
 }
@@ -2991,7 +2768,7 @@ function liveState(key: string, slug: string, since: number): any {
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
   const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir, side: o.side }));
-  return { risk, eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, maxExposureUsd: MAX_EXPOSURE_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
+  return { risk, eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
   const p = lPos.get(tokenId);
@@ -3030,13 +2807,7 @@ async function liveOrderRaw(b: any): Promise<any> {
   const tok: "Up" | "Down" = b.tok === "Down" ? "Down" : "Up";
   const tokenId = tok === "Up" ? mk.m.upTokenId : mk.m.downTokenId;
   const side: "BUY" | "SELL" = b.side === "SELL" ? "SELL" : "BUY";
-  if (side === "BUY") {
-    riskGuard();
-    const nForExposure = Math.max(0, Number(b.n) || 0);
-    const qForExposure = Math.max(0, Math.min(99, Number(b.q) || (aggBook(tokenId)?.a[0]?.[0] ?? 0)));
-    const incomingExposure = Number(b.usd) > 0 ? Number(b.usd) : nForExposure * qForExposure / 100;
-    assertExposure(incomingExposure);
-  }
+  if (side === "BUY") riskGuard();
   const nRaw = Number(b.n);
   let n = Math.floor(nRaw);
   const sellAll = b.side === "SELL"; // рыночная продажа: берём точное число акций (с дробной частью), иначе остаётся «хвост»
@@ -3055,13 +2826,11 @@ async function liveOrderRaw(b: any): Promise<any> {
     if (n < MIN_LIM) {
       if (side === "BUY" && n * q / 100 < 1) throw new Error(`биржа не принимает покупку меньше $1: ${n} шт × ${q}¢`);
       lPend.push({ id: ++pendSeq, slug: mk.m.eventSlug, key: mk.key, tok, tokenId, q, n, side, dir: side === "BUY" ? "down" : "up" });
-      saveTerminalState();
       return { ok: true, msg: `Малая лимитка ${tok} ${n} @ ${q}¢: по достижении цены уйдёт по рынку` };
     }
     const r = await clobSvc.placeGtcLimitOrder({ tokenId, side: sd, price: q / 100, size: n, offsetPct: 0, allowBelowMin: true });
     if (!r.orderId) throw new Error("биржа не вернула номер ордера");
     lOrders.push({ id: r.orderId, slug: mk.m.eventSlug, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
-    saveTerminalState();
     lastOrdMs = lastLimMs = Date.now() - tOrd0;
     return { ok: true, ms: lastOrdMs, msg: `Лимитка ${side === "BUY" ? "на покупку" : "на продажу"} ${tok} ${n} @ ${q}¢ выставлена` };
   }
@@ -3190,7 +2959,6 @@ interface Chase { slug: string; key: string; tok: "Up" | "Down"; tokenId: string
 const chases = new Map<string, Chase>();
 function chaseEnd(c: Chase, kind: string, why: string): void {
   chases.delete(c.tokenId);
-  saveTerminalState();
   pushEv(kind, `В спред ${c.tok}: ${why} · налито ${(c.done + (c.o?.matched ?? 0)).toFixed(2)} из ${c.n}, перестановок ${c.moves}`);
 }
 /** Лучший чужой бид в центах (свою заявку не считаем, иначе будем перебивать сами себя). */
@@ -3228,7 +2996,7 @@ async function chaseStep(c: Chase): Promise<void> {
       const st = String(r.status ?? "").toUpperCase();
       if (!(res?.canceled?.includes?.(o.id) || st.startsWith("CANCEL") || st === "MATCHED" || o.matched >= o.sz - 1e-9)) return;
       const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1);
-      c.done += o.matched; c.o = null; saveTerminalState();
+      c.done += o.matched; c.o = null;
     }
     const left = Math.floor((c.n - c.done) * 100) / 100;
     if (left < 0.01) { chaseEnd(c, "in", "набрано"); return; }
@@ -3237,14 +3005,10 @@ async function chaseStep(c: Chase): Promise<void> {
     if (c.cap && target > c.cap) { chaseEnd(c, "err", `цена ушла выше ${c.cap}¢, бросил`); return; }
     if (left * target / 100 > MAX_USD) { chaseEnd(c, "err", `лимит ордера $${MAX_USD}`); return; }
     c.last = Date.now();
-    const r = await runBuy(async () => {
-      riskGuard();
-      assertExposure(left * target / 100);
-      return clobSvc.placeGtcLimitOrder({ tokenId: c.tokenId, side: sideEnum.BUY, price: target / 100, size: left, offsetPct: 0, allowBelowMin: true });
-    });
+    const r = await clobSvc.placeGtcLimitOrder({ tokenId: c.tokenId, side: sideEnum.BUY, price: target / 100, size: left, offsetPct: 0, allowBelowMin: true });
     if (!r.orderId) throw new Error("нет номера ордера");
     c.o = { id: r.orderId, slug: c.slug, tokenId: c.tokenId, tok: c.tok, key: c.key, side: "BUY", q: target, sz: left, matched: 0, closeMs: mk!.m.closeTimeMs, fails: 0 };
-    lOrders.push(c.o); c.moves++; c.fails = 0; saveTerminalState();
+    lOrders.push(c.o); c.moves++; c.fails = 0;
   } catch (e) {
     c.last = Date.now();
     if (++c.fails >= 3) chaseEnd(c, "err", `остановился: ${(e as Error).message.slice(0, 90)}. ПРОВЕРЬ лимитки`);
@@ -3270,7 +3034,6 @@ function startChase(b: any): any {
   if (old && !old.dead) throw new Error("уже набираю на этой стороне (пробел — снять)");
   if (old) throw new Error("прошлый набор ещё снимается, нажми ещё раз");
   chases.set(tokenId, { slug: mk.m.eventSlug, key: mk.key, tok, tokenId, n, done: 0, cap: add > 0 ? Math.min(99, ask + add) : 0, o: null, busy: false, dead: false, fails: 0, last: 0, moves: 0 });
-  saveTerminalState();
   checkChases();
   return { ok: true, msg: `Набираю ${tok} ${n} шт в спред${add > 0 ? `, не дороже ${Math.min(99, ask + add)}¢` : ""}` };
 }
@@ -3289,11 +3052,9 @@ async function liveCancel(b: any): Promise<any> {
   const sel = lOrders.filter((o) => mkc && o.slug === mkc.m.eventSlug && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
   const pr = lPend.filter((o) => mkc && o.slug === mkc.m.eventSlug && (!b.tok || o.tok === b.tok) && (q === null || o.q === q));
   for (const o of pr) lPend.splice(lPend.indexOf(o), 1);
-  if (pr.length) saveTerminalState();
   if (!sel.length) return { ok: true, count: pr.length + killed };
   try { await clobSvc.cancelOrders(sel.map((o) => o.id)); } catch (e) { if (!/not found|cancel|matched|no order|does not exist/i.test((e as Error).message)) throw new Error("не отменилось: " + (e as Error).message); }
   for (const o of sel) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
-  if (sel.length) saveTerminalState();
   void reconcile(sel); // ответ сразу, досчитываем исполнения в фоне
   return { ok: true, count: sel.length + pr.length };
 }
@@ -3304,18 +3065,18 @@ async function reconcile(list: LOrd[]): Promise<void> {
       const m = Number(r?.size_matched ?? 0);
       if (m > o.matched) { applyL(o.tokenId, o.side, o.q / 100, m - o.matched); pushEv(o.side === "BUY" ? "in" : "out", `Лимитка исполнена: ${o.side === "BUY" ? "куплено" : "продано"} ${o.tok} ${(m - o.matched).toFixed(2)} @ ${o.q}¢`); o.matched = m; }
       const st = String(r?.status ?? "").toUpperCase();
-      if (st.startsWith("CANCEL") || st === "MATCHED" || st === "EXPIRED" || o.matched >= o.sz - 1e-9) { const i = lOrders.indexOf(o); if (i >= 0) { lOrders.splice(i, 1); saveTerminalState(); } }
+      if (st.startsWith("CANCEL") || st === "MATCHED" || st === "EXPIRED" || o.matched >= o.sz - 1e-9) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
       o.fails = 0;
     } catch {
-      if (++o.fails >= 20) { const i = lOrders.indexOf(o); if (i >= 0) { lOrders.splice(i, 1); saveTerminalState(); } }
+      if (++o.fails >= 20) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
     }
   }));
 }
 let reconciling = false;
 setInterval(() => {
-  if (armed && Date.now() - lastLivePoll > 60_000) { armed = false; lPend.length = 0; saveTerminalState(); console.log("[dom] РЕАЛ выключен: от страницы нет сигнала 60 с (закрыта/уснула вкладка/нет сети)"); }
+  if (armed && Date.now() - lastLivePoll > 60_000) { armed = false; lPend.length = 0; console.log("[dom] РЕАЛ выключен: от страницы нет сигнала 60 с (закрыта/уснула вкладка/нет сети)"); }
   if (clobSvc && lOrders.length) {
-    for (const o of [...lOrders]) if (Date.now() > o.closeMs + 30_000) { const i = lOrders.indexOf(o); if (i >= 0) { lOrders.splice(i, 1); saveTerminalState(); } }
+    for (const o of [...lOrders]) if (Date.now() > o.closeMs + 30_000) { const i = lOrders.indexOf(o); if (i >= 0) lOrders.splice(i, 1); }
     if (!reconciling) { reconciling = true; void reconcile([...lOrders]).finally(() => { reconciling = false; }); }
   }
 }, 2000); // только подстраховка
@@ -3333,18 +3094,17 @@ async function livePend(b: any): Promise<any> {
   if (!(n >= 1) || n > 5000) throw new Error("плохой объём");
   if (n * (q + 3) / 100 > MAX_USD) throw new Error(`лимит ордера $${MAX_USD}: ${n} шт × ${q}¢ — уменьши объём`);
   const ex = lPend.findIndex((o) => o.slug === mk.m.eventSlug && o.tok === tok && o.q === q);
-  if (ex >= 0) { lPend.splice(ex, 1); saveTerminalState(); return { ok: true, removed: true }; }
+  if (ex >= 0) { lPend.splice(ex, 1); return { ok: true, removed: true }; }
   const bk = aggBook(tokenId);
   const ask = bk && bk.a.length ? bk.a[0][0] : null;
   lPend.push({ id: ++pendSeq, slug: mk.m.eventSlug, key: mk.key, tok, tokenId, q, n, dir: ask !== null && q > ask ? "up" : "down" });
-  saveTerminalState();
   return { ok: true, removed: false };
 }
 setInterval(() => {
   if (!clobSvc || !armed || lPend.length === 0) return;
   for (const o of [...lPend]) {
     const mk = mktAll.get(o.slug);
-    const drop = (): void => { const i = lPend.indexOf(o); if (i >= 0) { lPend.splice(i, 1); saveTerminalState(); } };
+    const drop = (): void => { const i = lPend.indexOf(o); if (i >= 0) lPend.splice(i, 1); };
     if (!mk || mk.m.closeTimeMs <= Date.now()) { drop(); continue; }
     const bk = aggBook(o.tokenId);
     const ask = bk && bk.a.length ? bk.a[0][0] : null;
@@ -3353,7 +3113,7 @@ setInterval(() => {
     if (px === null) continue;
     if (!(o.dir === "down" ? px <= o.q : px >= o.q)) continue;
     drop();
-    runBuy(() => runTok(o.tokenId, () => liveOrder({ key: o.key, slug: o.slug, tok: o.tok, side: o.side ?? "BUY", kind: "mkt", n: o.n })))
+    runTok(o.tokenId, () => liveOrder({ key: o.key, slug: o.slug, tok: o.tok, side: o.side ?? "BUY", kind: "mkt", n: o.n }))
       .then((r: any) => pushEv("in", `ОТЛОЖКА сработала (${o.q}¢): ${r.msg}`))
       .catch((e: Error) => pushEv("err", `Отложка ${o.q}¢ не купила: ${e.message}`));
   }
@@ -3377,33 +3137,25 @@ async function liveTpsl(b: any): Promise<any> {
   const t = lTrig.get(tokenId) ?? { tp: null, sl: null, tok, key: mk.key, slug: mk.m.eventSlug };
   t[kind] = q;
   if (t.tp === null && t.sl === null) lTrig.delete(tokenId); else lTrig.set(tokenId, t);
-  saveTerminalState();
   return { ok: true };
 }
 function checkTriggers(): void {
   if (!clobSvc || !armed || lTrig.size === 0) return;
   for (const [tokenId, t] of [...lTrig]) {
     const p = lPos.get(tokenId);
-    if (!p || p.n <= 0) {
-      // Wait for account-position reconciliation before discarding restored triggers.
-      if (posSyncOk) { lTrig.delete(tokenId); saveTerminalState(); }
-      continue;
-    }
+    if (!p || p.n <= 0) { lTrig.delete(tokenId); continue; }
     const bk = aggBook(tokenId);
     const bid = bk && bk.b.length ? bk.b[0][0] : null;
     if (bid === null) continue;
     const hit = t.tp !== null && bid >= t.tp ? "tp" : (t.sl !== null && bid <= t.sl ? "sl" : null);
     if (!hit || exiting.has(tokenId)) continue;
     lTrig.delete(tokenId);
-    saveTerminalState();
     exiting.add(tokenId);
     const job = (): Promise<any> => liveOrder({ key: t.key, slug: t.slug, tok: t.tok, side: "SELL", kind: "mkt", n: p.n, exit: true }); // exit: сначала снимет лимитки, чтобы акции не были заняты
     job().finally(() => exiting.delete(tokenId)).then((r: any) => { pushEv(hit, `${hit === "tp" ? "ТЕЙК-ПРОФИТ" : "СТОП-ЛОСС"} сработал: ${r.msg}`); }).catch((e: Error) => {
       pushEv("err", `${hit === "tp" ? "Тейк" : "Стоп"} не сработал: ${e.message}`);
       const mk = mktAll.get(t.slug);
-      if (mk && mk.m.closeTimeMs > Date.now()) setTimeout(() => {
-        if (!lTrig.has(tokenId)) { lTrig.set(tokenId, t); saveTerminalState(); }
-      }, 200); // пробуем снова
+      if (mk && mk.m.closeTimeMs > Date.now()) setTimeout(() => { if (!lTrig.has(tokenId)) lTrig.set(tokenId, t); }, 200); // пробуем снова
     });
   }
 }
@@ -3421,18 +3173,8 @@ const jsonOut = (res: http.ServerResponse, o: any): void => { res.writeHead(200,
 // ───── риск-менеджер ─────
 const RISK_FILE = process.env.DOM_RISK_FILE ?? "risk.json";
 const risk = { loss: Number(process.env.DOM_RISK_LOSS ?? "3"), min: Number(process.env.DOM_RISK_MIN ?? "120"), until: 0 };
-try {
-  const saved = readJsonFile<any>(RISK_FILE, null);
-  if (saved && Number.isFinite(Number(saved.loss)) && Number.isFinite(Number(saved.min)) && Number.isFinite(Number(saved.until))) {
-    risk.loss = Math.max(0, Number(saved.loss));
-    risk.min = Math.max(1, Number(saved.min));
-    risk.until = Math.max(0, Number(saved.until));
-  }
-} catch { /* файл ещё не создан */ }
-function riskSave(): void {
-  try { writeJsonFileAtomic(RISK_FILE, risk); }
-  catch (e) { console.log("[dom] риск не сохранился:", (e as Error).message); }
-}
+try { Object.assign(risk, JSON.parse(fs.readFileSync(RISK_FILE, "utf8"))); } catch { /* файла ещё нет */ }
+function riskSave(): void { try { fs.writeFileSync(RISK_FILE, JSON.stringify(risk)); } catch (e) { console.log("[dom] риск не сохранился:", (e as Error).message); } }
 function riskGuard(): void {
   const left = risk.until - Date.now();
   if (left > 0) throw new Error("РИСК-МЕНЕДЖЕР: торговля закрыта ещё " + Math.ceil(left / 60_000) + " мин");
@@ -3443,7 +3185,6 @@ function riskCheck(real: number, total: number): void {
   riskSave();
   pushEv("sl", "СТОП ПО РИСКУ: минус $" + (-total).toFixed(2) + ", покупки закрыты на " + risk.min + " мин");
   lPend.length = 0;
-  saveTerminalState();
   for (const c of chases.values()) c.dead = true;
   // снимаем лимитки на покупку (и те, что ещё были в пути)
   void Promise.allSettled([...inflight]).then(async () => {
@@ -3458,8 +3199,8 @@ const inflight = new Set<Promise<any>>(); // лимитки на покупку,
 const srv = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
-    if (TOKEN && !tokenMatches(url.searchParams.get("t") ?? "") && url.pathname !== "/health") {
-      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    if (TOKEN && url.searchParams.get("t") !== TOKEN && url.pathname !== "/health") {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("Нужна ссылка с ?t=<токен>");
       return;
     }
@@ -3475,24 +3216,12 @@ const srv = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/health") { res.writeHead(200); res.end("ok"); return; }
     if (url.pathname === "/api/live") { lastLivePoll = Date.now(); jsonOut(res, liveState(url.searchParams.get("key") ?? "BTC|5", url.searchParams.get("slug") ?? "", Number(url.searchParams.get("since") ?? "0") || 0)); return; }
-    const requestOrigin = req.headers.origin;
-    if (req.method === "POST" && requestOrigin) {
-      try {
-        if (new URL(requestOrigin).host !== req.headers.host) {
-          res.writeHead(403, { "content-type": "application/json", "cache-control": "no-store" });
-          res.end(JSON.stringify({ ok: false, err: "cross-origin request denied" }));
-          return;
-        }
-      } catch {
-        res.writeHead(403); res.end("forbidden"); return;
-      }
-    }
     if (req.method === "POST" && (url.pathname === "/api/order" || url.pathname === "/api/cancel" || url.pathname === "/api/arm" || url.pathname === "/api/tpsl" || url.pathname === "/api/pend")) {
       let b: any;
       try { b = await readBody(req); } catch { jsonOut(res, { ok: false, err: "плохой запрос" }); return; }
       if (url.pathname === "/api/arm") {
         if (!clobSvc) { jsonOut(res, { ok: false, err: "реал не включён: " + liveErr }); return; }
-        armed = !!b.on; lastLivePoll = Date.now(); if (!armed) { lPend.length = 0; saveTerminalState(); }
+        armed = !!b.on; lastLivePoll = Date.now(); if (!armed) lPend.length = 0;
         console.log(`[dom] РЕАЛ ${armed ? "ВКЛЮЧЁН" : "выключен"} кнопкой`);
         jsonOut(res, { ok: true, armed });
         return;
@@ -3503,9 +3232,7 @@ const srv = http.createServer(async (req, res) => {
         try { jsonOut(res, startChase(b)); } catch (e) { jsonOut(res, { ok: false, err: (e as Error).message }); }
         return;
       } else if (url.pathname === "/api/order" && b.kind === "lim" && b.side === "BUY") { // не ждут очереди
-        const q = runBuy(() => runTok(tokKeyOf(b), job)); inflight.add(q); const done = (): void => { inflight.delete(q); }; q.then(done, done); p = q;
-      } else if (url.pathname === "/api/order" && b.side !== "SELL") {
-        p = runBuy(() => runTok(tokKeyOf(b), job));
+        const q = job(); inflight.add(q); const done = (): void => { inflight.delete(q); }; q.then(done, done); p = q;
       } else if (url.pathname === "/api/order" && b.exit) {
         const id = tokKeyOf(b);
         if (exiting.has(id)) { jsonOut(res, { ok: false, err: "выход уже идёт, жди" }); return; }
@@ -3517,7 +3244,7 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/dual") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       res.end(`<!doctype html><meta charset="utf-8"><title>BTC + ETH</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#0b1016}body{display:flex;flex-direction:row;gap:2px}iframe{border:0;flex:1 1 0;width:100%;height:100%;min-width:0;min-height:0}</style><iframe id="a"></iframe><iframe id="b"></iframe><script>var t=encodeURIComponent(new URLSearchParams(location.search).get("t")||"");try{document.body.style.flexDirection=localStorage.getItem("dualDir2")||"row"}catch(e){}a.src="/?embed=1&coin=BTC&t="+t;b.src="/?embed=2&coin=ETH&t="+t;[a,b].forEach(function(f){f.addEventListener("mouseenter",function(){f.contentWindow.focus()})})</script>`);
       return;
     }
@@ -3580,7 +3307,7 @@ const srv = http.createServer(async (req, res) => {
       res.on("error", stop);
       return;
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     res.end(PAGE.replace("/*MOCK*/false", MOCK ? "true" : "false"));
   } catch (e) {
     try {
@@ -3600,7 +3327,7 @@ await refreshMarkets();
 connectWs();
 connectCl();
 connectCb();
-void initLive().then(() => restoreTerminalTriggers());
+void initLive();
 console.log(`[dom] рынков найдено: ${markets.size} (окон в списке: ${mktAll.size})`);
 setInterval(() => { void refreshMarkets().then(() => { connectWs(); prune(); }); }, 10_000);
 if (MOCK) setInterval(mockStep, 100);
