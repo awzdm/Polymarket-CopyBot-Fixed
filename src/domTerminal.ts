@@ -2361,6 +2361,8 @@ function ui(){
   var gear=document.createElement("button");gear.className="btn";gear.textContent="⚙";right.appendChild(gear);
   el("bPrev").textContent="◀";el("bNext").textContent="▶";
   bar.appendChild(el("coins"));bar.appendChild(el("wins"));bar.appendChild(mid);bar.appendChild(right);
+  // Keep Order Flow visible: the legacy layout hides .info below, so move this panel out first.
+  bar.parentNode.insertBefore(el("flowbar"), bar.nextSibling);
   [].slice.call(top.children).forEach(function(n){if(!n.classList.contains("sp"))menu.appendChild(n)});
   menu.appendChild(el("fin"));menu.appendChild(el("head"));
   top.style.display="none";document.querySelector(".info").style.display="none";
