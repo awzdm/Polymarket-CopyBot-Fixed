@@ -1413,13 +1413,13 @@ function onClickBook(tok,e){
 var PRE=[5,10,25,50,100];try{var pz=JSON.parse(localStorage.getItem("presets1")||"null");if(pz&&pz.length===5)PRE=pz.map(function(x){return Math.max(1,Math.round(Number(x))||1)})}catch(e){}
 var USD1=false;try{USD1=localStorage.getItem("usd1")==="1"}catch(e){}
 function setUsd(on){USD1=on;try{localStorage.setItem("usd1",on?"1":"0")}catch(e){}syncSize()}
-function setSize(n){n=Math.round(Number(n)||0);if(n<1)return;PAPER.size=n;USD1=false;try{localStorage.setItem("usd1","0")}catch(e){}syncSize();psave()}
+function setSize(n){n=Math.floor((Number(String(n).replace(",","."))||0)*100)/100;if(n<0.01)return;PAPER.size=n;USD1=false;try{localStorage.setItem("usd1","0")}catch(e){}syncSize();psave()}
 function syncSize(){["Up","Down"].forEach(function(t){var inp=el("sz"+t);if(document.activeElement!==inp)inp.value=PAPER.size;var cs=el("ch"+t).querySelectorAll(".chp");for(var i=0;i<cs.length;i++)cs[i].className="chp"+((cs[i].getAttribute("data-usd")?USD1:(!USD1&&Number(cs[i].getAttribute("data-n"))===PAPER.size))?" on":"")})}
 function buildFoot(){
   ["Up","Down"].forEach(function(t){
     var h='<span class="mut">Объём</span><span class="chp" data-usd="1" title="клавиша 0 · клик по аскам покупает на $1">0·$1</span>';
     PRE.forEach(function(n,i){h+='<span class="chp" data-n="'+n+'" data-i="'+i+'" title="клавиша '+(i+1)+' · двойной клик — изменить">'+(i+1)+'·'+n+'</span>'});
-    h+='<input type="number" min="1" step="1" id="sz'+t+'"><span class="mut">шт</span>';
+    h+='<input type="number" min="0.01" step="any" id="sz'+t+'"><span class="mut">шт</span>';
     el("ch"+t).innerHTML=h;
     if(!el("ch"+t)._b){el("ch"+t)._b=1;
       el("ch"+t).addEventListener("click",function(e){if(e.target.getAttribute&&e.target.getAttribute("data-usd")){setUsd(true);return}var n=e.target.getAttribute&&e.target.getAttribute("data-n");if(n)setSize(n)});
@@ -1792,7 +1792,7 @@ function draw(tok,dt){
     if(o.tok!==tok)return;var py=H/2-(o.q-v.cen)*RH;if(py<-RH||py>H+RH)return;
     ctx.save();ctx.setLineDash([2,4]);ctx.strokeStyle="rgba(130,170,255,.95)";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(0,py);ctx.lineTo(W,py);ctx.stroke();ctx.restore();
     ctx.fillStyle="rgba(100,140,255,.92)";ctx.beginPath();rrect(ctx,ox+2,py-RH/2+1,OW-4,RH-2,3);ctx.fill();
-    ctx.fillStyle="#fff";ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="center";ctx.fillText("V ×"+o.n,ox+OW/2,py);ctx.font=fs+"px "+FAM;
+    ctx.fillStyle="#fff";ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="center";ctx.fillText((o.side?(o.side==="SELL"?"мП ":"мК "):"V ×")+o.n,ox+OW/2,py);ctx.font=fs+"px "+FAM;
   });
   // разделители колонок и линии спреда
   ctx.fillStyle=C.grid2;ctx.fillRect(vx0,0,1,H);ctx.fillRect(prx,0,1,H);if(showProf)ctx.fillRect(pfx,0,1,H);
@@ -2560,7 +2560,8 @@ setInterval(() => {
   if (ids.length) void Promise.resolve(clobSvc.warmMeta?.(ids)).catch(() => undefined);
 }, 15_000);
 let lastOrdMs: number | null = null, lastMktMs: number | null = null, lastLimMs: number | null = null;
-interface LPend { id: number; slug: string; key: string; tok: "Up" | "Down"; tokenId: string; q: number; dir: "down" | "up"; n: number }
+interface LPend { id: number; slug: string; key: string; tok: "Up" | "Down"; tokenId: string; q: number; dir: "down" | "up"; n: number; side?: "BUY" | "SELL" }
+const MIN_LIM = 5; // минимальная лимитка на бирже, шт
 const lPend: LPend[] = [];
 let pendSeq = 0;
 const lTrig = new Map<string, { tp: number | null; sl: number | null; tok: "Up" | "Down"; key: string; slug: string }>();
@@ -2766,7 +2767,7 @@ function liveState(key: string, slug: string, since: number): any {
   const tpsl: any = { Up: { tp: null, sl: null }, Down: { tp: null, sl: null } };
   if (mk) for (const t of ["Up", "Down"] as const) { const tr = lTrig.get(t === "Up" ? mk.m.upTokenId : mk.m.downTokenId); if (tr) tpsl[t] = { tp: tr.tp, sl: tr.sl }; }
   const orders = lOrders.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, side: o.side, q: o.q, sz: o.sz, rem: Math.max(0, o.sz - o.matched) }));
-  const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir }));
+  const pend = lPend.filter((o) => mk && o.slug === mk.m.eventSlug).map((o) => ({ id: o.id, tok: o.tok, q: o.q, n: o.n, dir: o.dir, side: o.side }));
   return { risk, eq: balUsd !== null && posVal !== null ? balUsd + posVal : null, bal: balUsd, pend, on: !!clobSvc, armed, maxUsd: MAX_USD, err: liveErr, real: lReal, pos, rl, orders, tpsl, ping: pmPing, ordMs: lastOrdMs, mktMs: lastMktMs, limMs: lastLimMs, evMax: evSeq, events: lEvents.filter((e) => e.id > since) };
 }
 function freeShares(tokenId: string): number {
@@ -2809,7 +2810,7 @@ async function liveOrderRaw(b: any): Promise<any> {
   if (side === "BUY") riskGuard();
   const nRaw = Number(b.n);
   let n = Math.floor(nRaw);
-  const sellAll = b.side === "SELL" && b.kind !== "lim"; // рыночная продажа: берём точное число акций (с дробной частью), иначе остаётся «хвост»
+  const sellAll = b.side === "SELL"; // рыночная продажа: берём точное число акций (с дробной частью), иначе остаётся «хвост»
   if (!sellAll && (!(n >= 1) || n > 5000)) throw new Error("плохой объём");
   if (!(b.side === "SELL") && mk.m.closeTimeMs <= Date.now()) throw new Error("окно уже закрыто — переключись «окно ▶» или «авто»");
   const bk = aggBook(tokenId);
@@ -2820,7 +2821,13 @@ async function liveOrderRaw(b: any): Promise<any> {
     const q = Math.round(Number(b.q));
     if (!(q >= 1 && q <= 99)) throw new Error("плохая цена");
     if (side === "BUY" && n * q / 100 > MAX_USD) throw new Error(`лимит ордера $${MAX_USD}: ${n} шт × ${q}¢ = $${(n * q / 100).toFixed(2)}`);
-    if (side === "SELL") { const fr = freeShares(tokenId); if (fr < 1) throw new Error("нет свободных акций для продажи"); n = Math.min(n, Math.floor(fr)); }
+    if (side === "SELL") { const fr = freeShares(tokenId); if (fr < 0.01) throw new Error("нет свободных акций для продажи"); n = Math.floor(Math.min(nRaw, fr) * 100) / 100; if (n >= MIN_LIM) n = Math.floor(n); }
+    // меньше минимума биржи: заявку держит терминал и по достижении цены бьёт по рынку
+    if (n < MIN_LIM) {
+      if (side === "BUY" && n * q / 100 < 1) throw new Error(`биржа не принимает покупку меньше $1: ${n} шт × ${q}¢`);
+      lPend.push({ id: ++pendSeq, slug: mk.m.eventSlug, key: mk.key, tok, tokenId, q, n, side, dir: side === "BUY" ? "down" : "up" });
+      return { ok: true, msg: `Малая лимитка ${tok} ${n} @ ${q}¢: по достижении цены уйдёт по рынку` };
+    }
     const r = await clobSvc.placeGtcLimitOrder({ tokenId, side: sd, price: q / 100, size: n, offsetPct: 0, allowBelowMin: true });
     if (!r.orderId) throw new Error("биржа не вернула номер ордера");
     lOrders.push({ id: r.orderId, slug: mk.m.eventSlug, tokenId, tok, key, side, q, sz: n, matched: 0, closeMs: mk.m.closeTimeMs, fails: 0 });
@@ -3101,10 +3108,12 @@ setInterval(() => {
     if (!mk || mk.m.closeTimeMs <= Date.now()) { drop(); continue; }
     const bk = aggBook(o.tokenId);
     const ask = bk && bk.a.length ? bk.a[0][0] : null;
-    if (ask === null) continue;
-    if (!(o.dir === "down" ? ask <= o.q : ask >= o.q)) continue;
+    const bid = bk && bk.b.length ? bk.b[0][0] : null;
+    const px = o.side === "SELL" ? bid : ask;
+    if (px === null) continue;
+    if (!(o.dir === "down" ? px <= o.q : px >= o.q)) continue;
     drop();
-    runTok(o.tokenId, () => liveOrder({ key: o.key, slug: o.slug, tok: o.tok, side: "BUY", kind: "mkt", n: o.n }))
+    runTok(o.tokenId, () => liveOrder({ key: o.key, slug: o.slug, tok: o.tok, side: o.side ?? "BUY", kind: "mkt", n: o.n }))
       .then((r: any) => pushEv("in", `ОТЛОЖКА сработала (${o.q}¢): ${r.msg}`))
       .catch((e: Error) => pushEv("err", `Отложка ${o.q}¢ не купила: ${e.message}`));
   }
