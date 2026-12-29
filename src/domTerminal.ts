@@ -489,6 +489,7 @@ const RTDS_URL = "wss://ws-live-data.polymarket.com";
 let PM_KEY = process.env.PM_API_KEY ?? process.env.POLY_API_KEY ?? process.env.POLYMARKET_API_KEY ?? process.env.CLOB_API_KEY ?? "";
 let PM_SECRET = process.env.PM_API_SECRET ?? process.env.POLY_API_SECRET ?? process.env.POLYMARKET_API_SECRET ?? process.env.CLOB_SECRET ?? process.env.CLOB_API_SECRET ?? "";
 let PM_PASS = process.env.PM_API_PASSPHRASE ?? process.env.POLY_API_PASSPHRASE ?? process.env.POLYMARKET_API_PASSPHRASE ?? process.env.CLOB_PASS_PHRASE ?? process.env.CLOB_API_PASSPHRASE ?? "";
+const CL_KEY = (process.env.CHAINLINK_API_KEY ?? "").trim();
 const CL_TF = 300_000; // свечи 5 минут
 const MOCK_BASE: Record<string, number> = { BTC: 50000, ETH: 3000, SOL: 150, XRP: 2.4, DOGE: 0.2 };
 const CLS = COINS.map((c) => ({ short: c.short, bolt: c.short.toLowerCase() + "usd", rtds: c.short.toLowerCase() + "/usd" }));
@@ -577,8 +578,26 @@ function clTickPm(short: string, px: number, tms: number): void {
   clTick(short, px, tms);
 }
 /** Запасной источник цен: если Polymarket не отдаёт Chainlink (нужны API-ключи / поток отключён), берём Coinbase USD — он очень близок к Chainlink. */
+function cbTick(short: string, px: number, t: number): void {
+  const at = clTickAt, err = clErr;
+  clTick("CB:" + short, px, t);
+  clTickAt = at; clErr = err; // статус Chainlink не трогаем
+}
+async function seedCb(): Promise<void> {
+  for (const c of COINS) {
+    try {
+      const r = await fetch(`https://api.exchange.coinbase.com/products/${c.short}-USD/candles?granularity=300`, { signal: AbortSignal.timeout(5000), headers: { "user-agent": "dom" } });
+      const rows: any = await r.json();
+      const s = clS("CB:" + c.short);
+      const live = s.candles[0]?.t ?? Infinity;
+      s.candles = [...rows.map((x: number[]) => ({ t: x[0] * 1000, l: x[1], h: x[2], o: x[3], c: x[4] })).reverse().filter((x: Cndl) => x.t < live).slice(-240), ...s.candles];
+      s.ver++;
+    } catch { /* без истории */ }
+  }
+}
 function connectCb(): void {
   if (MOCK) return;
+  if (!cbSock) void seedCb();
   const sock = new WebSocket("wss://ws-feed.exchange.coinbase.com");
   cbSock = sock;
   let ping: NodeJS.Timeout | null = null;
@@ -594,6 +613,7 @@ function connectCb(): void {
       if (!short) return;
       cbAt = Date.now();
       cbPx.set(short, Number(j.price));
+      cbTick(short, Number(j.price), Date.parse(j.time));
     } catch { /* */ }
   });
   const retry = (): void => { if (ping) clearInterval(ping); if (cbSock === sock) setTimeout(connectCb, 3000); };
@@ -619,14 +639,14 @@ function handleCl(raw: string, sock: WebSocket, bolt: boolean): void {
         sock.send(JSON.stringify({
           op: "subscribe", rid: "s1",
           subscriptions: CLS.flatMap((c) => [
-            { channel: "price.crypto", filter: { symbol: c.bolt } },
-            { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60 } },
+            { channel: "price.crypto", filter: { symbol: c.bolt, provider: "chainlink" } },
+            { channel: "price.crypto.twap", filter: { symbol: c.bolt, window_seconds: 60, provider: "chainlink" } },
           ]),
         }));
         continue;
       }
       if (m.op === "error") {
-        clErr = `PolyBolt: ${m.code}${m.channel ? " (" + m.channel + ")" : ""}`;
+        clErr = m.code === "chainlink_key_required" ? (CL_KEY ? "ключ Chainlink не принят: проверь CHAINLINK_API_KEY" : "нужен ключ Chainlink: задай CHAINLINK_API_KEY") : `PolyBolt: ${m.code}${m.channel ? " (" + m.channel + ")" : ""}`;
         if (m.code === "auth_invalid" || m.code === "auth_required") { clForceRtds = true; try { sock.close(); } catch { /* */ } }
         continue;
       }
@@ -658,7 +678,7 @@ function connectCl(): void {
   sock.on("open", () => {
     clOpen = true;
     if (bolt) {
-      sock.send(JSON.stringify({ op: "auth", rid: "a1", auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS } }));
+      sock.send(JSON.stringify({ op: "auth", rid: "a1", auth: { apiKey: PM_KEY, secret: PM_SECRET, passphrase: PM_PASS }, ...(CL_KEY ? { chainlink_api_key: CL_KEY } : {}) }));
     } else {
       sock.send(JSON.stringify({
         action: "subscribe",
@@ -717,17 +737,19 @@ function mockCl(): void {
   }
 }
 
-interface PxClient { res: http.ServerResponse; short: string; ver: number; twT: number; lastSt: number }
+function srcOf(short: string): string { return clStatus(short).ok ? short : "CB:" + short; }
+interface PxClient { src?: string; res: http.ServerResponse; short: string; ver: number; twT: number; lastSt: number }
 const pxClients = new Set<PxClient>();
 // каждые 40 мс отдаём всем открытым графикам то, что изменилось (свеча, цена, новые точки TWAP)
 setInterval(() => {
   const now = Date.now();
   for (const c of pxClients) {
     try {
-      const s = clS(c.short);
+      const src = srcOf(c.short), s = clS(src);
       if (c.res.writableNeedDrain) continue;
       const msg: any = {};
       let any = false;
+      if (src !== c.src) { c.src = src; c.ver = s.ver; c.twT = s.tw.length ? s.tw[s.tw.length - 1][0] : 0; msg.hist = s.candles; msg.tw = s.tw.slice(-1800); msg.px = s.px; msg.src = src === c.short ? "cl" : "cb"; msg.st = clStatus(c.short); any = true; }
       if (s.ver !== c.ver) {
         c.ver = s.ver; any = true;
         msg.cur = s.candles[s.candles.length - 1];
@@ -1932,6 +1954,7 @@ function connectCl(){
   clES=new EventSource("/api/px?sym="+coin+"&t="+encodeURIComponent(tk));
   clES.onmessage=function(e){
     var m,i;try{m=JSON.parse(e.data)}catch(x){return}
+    if(m.src){ch.src=m.src;ch.have=false;ch.px=null}
     if(m.hist){ch.c=m.hist;ch.tw=m.tw||[]}
     if(m.prev&&ch.c.length>1){var pv=ch.c[ch.c.length-2];if(pv&&pv.t===m.prev.t)ch.c[ch.c.length-2]=m.prev}
     if(m.cur){
@@ -1996,7 +2019,7 @@ function mockBin(gen){
 }
 // итог окна: TWAP сейчас против цены-цели (TWAP на старте окна)
 function twInfo(){
-  var ch=CH.cl;if(!ch.tw.length||!ch.c.length)return null;
+  var ch=CH.cl;if(ch.src==="cb"||!ch.tw.length||!ch.c.length)return null;
   var t0=ch.c[ch.c.length-1].t,p=null,i,L=ch.tw[ch.tw.length-1];
   for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){p=ch.tw[i];break}}
   var ok=!!p&&p[0]-t0<=5000&&p[2]!==0&&L[2]!==0;
@@ -2067,7 +2090,7 @@ function drawChart(kind,dt){
   }
   ctx.globalAlpha=1;
   // Chainlink: линия TWAP и цена-цель
-  if(tw&&tw.length){
+  if(tw&&tw.length&&ch.src!=="cb"){
     ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
     for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0||tw[i][0]-tw[i-1][0]>10000){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
     ctx.stroke();
@@ -2092,6 +2115,7 @@ function drawChart(kind,dt){
     if(info){ly+=16;var up2=info.diff>=0;ctx.font="bold 12px "+FAM;ctx.fillStyle=up2?UP:DN;ctx.fillText((up2?"UP ":"DOWN ")+(up2?"+":"-")+Math.abs(info.diff).toFixed(info.last>=100?2:4),8,ly);ctx.font="11px "+FAM}
   }
 
+  if(kind==="cl"&&ch.src==="cb"){ctx.font="bold 12px "+FAM;ctx.textAlign="left";ctx.fillStyle="#3f8fe8";ctx.fillText("ОРИЕНТИР Coinbase — это НЕ Chainlink",8,14);ctx.font="11px "+FAM}
   // перекрестие
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
     var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
@@ -2143,7 +2167,7 @@ function drawChart(kind,dt){
 function ageMs(ms){return ms<1000?Math.round(ms)+" мс":(ms/1000).toFixed(1)+" с"}
 function chartUI(){
   var a=CH.cl,b=CH.bn,now=Date.now(),info=twInfo(),h="",st=a.st;
-  el("clT").textContent="Chainlink "+coin;
+  el("clT").textContent=(a.src==="cb"?"Coinbase (ориентир) ":"Chainlink ")+coin;
   el("bnT").textContent="Binance "+coin+" фьюч";
   if(a.px)h='<b>'+fmtP(a.px,a.px)+'</b> ';
   if(info){var u=info.diff>=0;h+='<span class="'+(u?'pos':'neg')+'">'+(u?'+':'')+info.diff.toFixed(info.last>=100?2:4)+' → '+(u?'UP':'DOWN')+'</span> '+(info.ok?'':'<span class="neg">TWAP неполный</span> ')}
@@ -2152,7 +2176,7 @@ function chartUI(){
   el("clS").innerHTML=h;
   var sb=el("srcBar");if(!sb){sb=document.createElement("div");sb.id="srcBar";sb.style.cssText="display:flex;gap:6px;flex:none;margin-bottom:6px;font-size:11px;white-space:nowrap;overflow:hidden";el("charts").insertBefore(sb,el("charts").firstChild)}
   var live=!!(st&&st.ok),chip=function(n,role,px,okk,col){return '<span style="flex:1;padding:4px 8px;border-radius:8px;border:1px solid '+(okk?col:"var(--line)")+'"><b style="color:'+(okk?col:"var(--mut)")+'">● '+n+'</b> <span class="mut">'+role+'</span> <b>'+(px?fmtP(px,px):"—")+'</b>'+(okk?"":' <span class="neg">нет данных</span>')+'</span>'};
-  sb.innerHTML=chip("Chainlink","расчёт",a.px,live,"#24c87d")+chip("Coinbase","ориентир",st&&st.cb,!!(st&&st.cb),"#3f8fe8")+chip("Binance","ориентир",b.px,b.ok&&now-b.wsAt<3000,"#e0b341");
+  sb.innerHTML=chip("Chainlink","расчёт",a.src==="cb"?null:a.px,live,"#24c87d")+chip("Coinbase","ориентир",st&&st.cb,!!(st&&st.cb),"#3f8fe8")+chip("Binance","ориентир",b.px,b.ok&&now-b.wsAt<3000,"#e0b341");
   var bs="";
   if(b.px)bs='<b>'+fmtP(b.px,b.px)+'</b> ';
   if(b.lag>200)bs+='<span class="neg">отстаёт '+Math.round(b.lag)+' мс</span> ';
@@ -2498,7 +2522,7 @@ function fpRow(ctx,tok,q,e,x,y,top,w,C){
       if(Math.abs(pr)>=25&&!PEND.some(function(x){return x.tok===t}))PEND.push({tok:t,t:now,mid:(v.ba+v.bb)/2,dir:pr>0?1:-1});
     });
     PEND=PEND.filter(function(x){if(now-x.t<10000)return true;var v=V[x.tok];if(v.have){HIT[x.tok][1]++;if(((v.ba+v.bb)/2-x.mid)*x.dir>0)HIT[x.tok][0]++}return false});
-    render();
+    banners();render();
   },500);
   function sign(x,d){return '<span class="'+(x>=0?"pos":"neg")+'">'+(x>=0?"+":"")+x.toFixed(d)+'</span>'}
   function calc(w){
@@ -2532,6 +2556,19 @@ function fpRow(ctx,tok,q,e,x,y,top,w,C){
     var big=TR[side].filter(function(x){return x.sz>=FPBIG}).slice(-3).reverse().map(function(x){return '<span class="'+(x.buy?"pos":"neg")+'">'+(x.buy?"▲":"▼")+k(x.sz)+'</span>'}).join(" ")||"нет";
     var word=pr>=25?'<b class="pos">▲ вверх</b>':(pr<=-25?'<b class="neg">▼ вниз</b>':'<b>нейтрально</b>');
     return '<div style="padding:6px 8px;line-height:1.7"><div>Давление рынка '+sign(pr,0)+' · сигнал на 10с: '+word+' <span class="mut">(сбылось '+h[0]+' из '+h[1]+')</span></div><div style="height:5px;background:var(--line);border-radius:3px;position:relative"><i style="position:absolute;top:0;bottom:0;background:'+(pr>=0?"var(--pos)":"var(--neg)")+';left:'+(pr>=0?50:50+pr/2)+'%;width:'+Math.abs(pr)/2+'%"></i></div><div>CVD окна '+sign(cvd,0)+' · волатильность актива '+vol+' · крупные '+big+'</div></div>';
+  }
+  var BN={};
+  SIDES.forEach(function(t){var d=document.createElement("div");d.style.cssText="flex:none;height:58px;padding:4px 8px;border-bottom:1px solid var(--line);overflow:hidden;white-space:nowrap";V[t].c.parentNode.insertBefore(d,V[t].c.parentNode.children[1]);BN[t]=d});
+  var oH=booksH;booksH=function(){return Math.max(150,oH()-58)};
+  function banners(){
+    SIDES.forEach(function(t){
+      var v=V[t];if(!v.have){BN[t].innerHTML="";return}
+      var pr=pressure(t),buy=Math.round((pr+100)/2),ch=Math.round((v.ba+v.bb)/2),h=HIT[t];
+      var w=pr>=25?'<b class="pos">▲ ПОДОРОЖАЕТ</b>':(pr<=-25?'<b class="neg">▼ ПОДЕШЕВЕЕТ</b>':'<b class="mut">● НЕЯСНО</b>');
+      BN[t].innerHTML='<div style="display:flex;justify-content:space-between;font-size:14px"><span>Шанс '+t+' по рынку <b>'+ch+'%</b></span><span>10 с: '+w+'</span></div>'+
+        '<div style="display:flex;height:16px;margin:3px 0;border-radius:4px;overflow:hidden;font:bold 11px/16px system-ui;color:#fff"><span style="width:'+buy+'%;background:#1f9d66;padding-left:4px">'+(buy>=30?"ПОКУПАТЕЛИ "+buy+"%":buy+"%")+'</span><span style="flex:1;background:#c43d52;text-align:right;padding-right:4px">'+(buy<=70?"ПРОДАВЦЫ "+(100-buy)+"%":(100-buy)+"%")+'</span></div>'+
+        '<div class="mut" style="font-size:10px">прогноз сбылся '+h[0]+' из '+h[1]+' раз</div>';
+    });
   }
   function render(){
     box.style.display=on?"":"none";if(!on)return;
