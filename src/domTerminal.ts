@@ -2589,27 +2589,6 @@ setInterval(function(){
   if(!M)return;var sl=M.slug;if(PTB.slug!==sl){PTB.slug=sl;PTB.v=null}
   if(PTB.v===null)fetch("/api/ptb?slug="+encodeURIComponent(sl)+"&t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){if(PTB.slug===sl&&j.ptb)PTB.v=j.ptb}).catch(function(){});
 },3000);
-setInterval(function(){
-  var sb=el("srcBar");if(!sb)return;var b=el("ptbBar");
-  if(!b){b=document.createElement("div");b.id="ptbBar";b.style.cssText="flex:none;margin-bottom:6px;padding:5px 10px;border:1px solid #ff9a2e;border-radius:8px;font-size:13px;white-space:nowrap;overflow:hidden";sb.parentNode.insertBefore(b,sb.nextSibling)}
-  var a=CH.cl,h='<span class="mut">Цена-цель Polymarket</span> <b>'+(PTB.v?fmtP(PTB.v,PTB.v):"ещё не опубликована")+"</b>";
-  if(PTB.v&&a.px){var d=a.px-PTB.v;h+=' · '+(a.src==="cb"?"Coinbase примерно ":"сейчас ")+'<b class="'+(d>=0?"pos":"neg")+'">'+(d>=0?"выше на ":"ниже на ")+fmtP(Math.abs(d),PTB.v)+"</b>"}
-  // крупная подсказка: кто ведёт по TWAP против цены-цели
-  var cbs=a.src==="cb",L=a.tw.length?a.tw[a.tw.length-1]:null,left=M?Math.max(0,Math.round((M.closeMs-(Date.now()+skew))/1000)):0,title="ПОКА НЕ ОПРЕДЕЛИТЬ",col="var(--mut)",why="";
-  if(!PTB.v)why="нет цены-цели";
-  else if(!L||Date.now()+skew-L[0]>10000)why="нет свежей цены";
-  else if(!NAV||NAV.state!=="live"||!left)why="окно сейчас не идёт";
-  else{
-    var diff=L[1]-PTB.v,near=Math.abs(diff)<PTB.v*(cbs?0.0003:0.0001),up=diff>0,v=V.Up,mk=v.have?Math.round((v.bb+v.ba)/2):null;
-    if(near){title="СЛИШКОМ БЛИЗКО";col="#e0b341";why="разрыв $"+fmtP(Math.abs(diff),PTB.v)}
-    else{
-      title="СЕЙЧАС ВЕДЁТ "+(up?"▲ UP":"▼ DOWN")+" на $"+fmtP(Math.abs(diff),PTB.v);col=up?"var(--pos)":"var(--neg)";
-      why=mk===null?"":"рынок даёт Up "+mk+"%"+((mk>=50)===up?" — согласен":' — <b style="color:#e0b341">НЕ согласен, осторожно</b>');
-    }
-    why+=(cbs?" · по Coinbase, примерно":"")+(L[2]===0?" · TWAP неполный":"");
-  }
-  b.innerHTML='<div style="font:bold 18px system-ui;color:'+col+'">'+title+' <span style="float:right;color:var(--tx)">'+Math.floor(left/60)+":"+pad(left%60)+'</span></div><div class="mut" style="font-size:11px">'+why+'</div><div style="font-size:11px">'+h+"</div>";
-},500);
 // ───── ADDON-v25: крупные линии TWAP и цены-цели ─────
 (function(){
   var o=drawChart;drawChart=function(n,dt){
@@ -2662,12 +2641,17 @@ setInterval(function(){
     }
     return cov>=(now-from)*0.9&&cov>0?area/cov:null;
   }
+  // свежая ли цена: на Coinbase статус Chainlink всегда «плохой», поэтому смотрим на время последнего тика
+  function fresh(){
+    var a=CH.cl;
+    return !!a.px&&(a.src==="cb"?Date.now()-a.tickAt<8000:!!(a.st&&a.st.ok));
+  }
   // итог = средняя цена за последние 60 с окна против цены-цели
   function probUp(now){
     var a=CH.cl;
     if(!M||!NAV||NAV.state!=="live")return{why:"окно сейчас не идёт"};
     if(PTB.slug!==M.slug||!PTB.v)return{why:"нет цены-цели"};
-    if(!a.px||!(a.st&&a.st.ok))return{why:"нет свежей цены"};
+    if(!fresh())return{why:"нет свежей цены"};
     var left=(M.closeMs-now)/1000,s=sigma(now),mean=a.px,sec;
     if(left<=0)return{why:"окно закончилось"};
     if(s===null)return{why:"собираю данные"};
@@ -2678,6 +2662,8 @@ setInterval(function(){
       mean=(av*done+a.px*left)/60; // часть итога уже известна
       sec=left*left*left/10800;
     }
+    // Coinbase немного расходится с Chainlink: у самой цели ему верить нельзя
+    if(a.src==="cb"&&Math.abs(mean-PTB.v)<PTB.v*0.0003)return{why:"цена у самой цели, по Coinbase не понять"};
     var sd=s*a.px*Math.sqrt(sec),p=sd>0?ncdf((mean-PTB.v)/sd):(mean>=PTB.v?1:0);
     return{p:Math.max(1,Math.min(99,Math.round(p*100))),approx:a.src==="cb"};
   }
@@ -2712,7 +2698,7 @@ setInterval(function(){
     var now=Date.now()+skew,id=coin+"|"+CH.cl.src;
     if(id!==ID){ID=id;HS=[];BS=[];imp={at:0,d:0,px:0}}
     loadTf();
-    if(CH.cl.px&&CH.cl.st&&CH.cl.st.ok)HS.push({t:now,p:CH.cl.px});
+    if(fresh())HS.push({t:now,p:CH.cl.px});
     while(HS.length&&now-HS[0].t>200000)HS.shift();
     if(CH.bn.px&&Date.now()-CH.bn.wsAt<3000)BS.push({t:now,p:CH.bn.px});else BS=[];
     while(BS.length&&now-BS[0].t>5200)BS.shift();
