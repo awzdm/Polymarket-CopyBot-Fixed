@@ -1018,7 +1018,7 @@ body.embed #kpi{gap:8px}body.embed .kpi{min-width:56px}
 <div class="frow"><button class="btn" id="stR">реал</button><button class="btn" id="stP">бумага</button><span class="sp"></span><button class="btn" id="stX">✕</button></div>
 <div id="stInfo" class="frow" style="gap:6px 18px"></div><canvas id="stC" style="flex:1;min-height:0;height:0"></canvas></div>
 <div class="toast" id="toast"></div>
-<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>V + ЛКМ</b> по цене — отложенная покупка: когда ask дойдёт до этой цены (упадёт или вырастет), мгновенно купит по рынку выбранный объём; повторный V+ЛКМ на той же цене или Пробел — снять.  <b>ТВХ:</b> если часть позиции закрыта в плюс, зелёная зона и линия входа сдвигаются вниз на зафиксированную прибыль (точка безубытка по остатку).  Цифры <b>1–5</b> — готовые объёмы (двойной клик по кнопке объёма — поменять число). <b>Shift+Д</b> — выйти из «пыли»: если остаток меньше минимума биржи, докупит до минимума и продаст всё. <b>C + ЛКМ</b> по цене в стакане — тейк-профит (выше текущей цены) или стоп-лосс (ниже текущей, можно в плюс), повторный C+ЛКМ на той же цене снимает. Кнопки «◀ окно / окно ▶» листают окна (в т.ч. закрытое до резолва и будущие), «авто» — вернуться к идущему. Перегородка между стаканами меняет их ширину. 🔊 — звук входа/выхода. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Перегородка между стаканами и графиками — ширина, полоска между двумя графиками — высота (двойной клик — сброс). Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; жёлтая линия — TWAP 60с, оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
+<div class="note" id="help">Левый Shift — вернуть центр обоих стаканов. <b>V + ЛКМ</b> по цене — отложенная покупка: когда ask дойдёт до этой цены (упадёт или вырастет), мгновенно купит по рынку выбранный объём; повторный V+ЛКМ на той же цене или Пробел — снять.  <b>ТВХ:</b> если часть позиции закрыта в плюс, зелёная зона и линия входа сдвигаются вниз на зафиксированную прибыль (точка безубытка по остатку).  Цифры <b>1–5</b> — готовые объёмы (двойной клик по кнопке объёма — поменять число). <b>Shift+Д</b> — выйти из «пыли»: если остаток меньше минимума биржи, докупит до минимума и продаст всё. <b>C + ЛКМ</b> по цене в стакане — тейк-профит (выше текущей цены) или стоп-лосс (ниже текущей, можно в плюс), повторный C+ЛКМ на той же цене снимает. Кнопки «◀ окно / окно ▶» листают окна (в т.ч. закрытое до резолва и будущие), «авто» — вернуться к идущему. Перегородка между стаканами меняет их ширину. 🔊 — звук входа/выхода. <b>Графики:</b> колесо по графику — ширина свечей; колесо по шкале цен справа — масштаб цены; тяни шкалу цен справа вверх/вниз — масштаб цены; тяни шкалу времени внизу влево/вправо — ширина свечей; тяни сам график — двигаешь по времени и цене; двойной клик или кнопка «авто» — вернуть как было. Перегородка между стаканами и графиками — ширина, полоска между двумя графиками — высота (двойной клик — сброс). Как в Tiger: красная зона — заявки на продажу, синяя — на покупку, светлые строки — лучшие цены, серая ячейка — последняя сделка. Оранжевая полоска — объём уровня; яркая оранжевая — плотность, фиолетовая — крупная плотность (пунктир через весь график + сколько она стоит). Слева летят пузыри сделок со скоростью ленты, размер = сколько съели; свежая сделка — квадрат, потом круг; пунктирная цепочка — путь цены. Панель слева сверху: проданный/купленный объём за окно и дельта. Колесо мыши — листать, C или двойной клик по графику — вернуть центр. <b>Бумажная торговля:</b> ЛКМ по бидам — лимитка на покупку, ПКМ по аскам — лимитка на продажу (в лонге выше входа это тейк-профит), ЛКМ по аскам — купить по рынку, ПКМ по бидам — продать по рынку, средняя кнопка или клик по метке заявки справа — снять заявку, Пробел — снять лимитки, Д — выйти из позы (для стакана под мышью, если мышь не на стакане — для обоих). Зелёная/красная полоса справа растягивается от цены входа до текущей цены. Объём сделки выбирается под стаканом. Кнопки «зона −/+» меняют яркость заливки прибыли/убытка. Внизу два свечных графика 5м: Chainlink (по нему Polymarket считает итог; оранжевая пунктирная — цена-цель) и Binance. Колесо мыши на графике — масштаб по времени.</div>
 <script>
 var COINS=["BTC","ETH","SOL","XRP","DOGE"];
 var coin="BTC",win=5,auto=true,mode="tape",bscale=1,RH=16,pal="tiger",showProf=true,dmult=4,zoneA=0.3;
@@ -2092,9 +2092,7 @@ function drawChart(kind,dt){
   ctx.globalAlpha=1;
   // Chainlink: линия TWAP и цена-цель
   if(tw&&tw.length){
-    ctx.save();ctx.strokeStyle="#f0c040";ctx.lineWidth=1.5;ctx.beginPath();var s0=false;
-    for(i=0;i<tw.length;i++){var xx=xl(tw[i][0]);if(xx<0)continue;var yy=yOf(tw[i][1]);if(!s0||tw[i][0]-tw[i-1][0]>10000){ctx.moveTo(xx,yy);s0=true}else ctx.lineTo(xx,yy)}
-    ctx.stroke();
+    ctx.save();
     if(info){
       var pyy=yOf(info.ptb);ctx.setLineDash([2,3]);ctx.strokeStyle="#ff9a2e";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(xw,pyy);ctx.lineTo(plotW,pyy);ctx.stroke();ctx.setLineDash([]);
       ctx.fillStyle="#ff9a2e";ctx.fillRect(plotW,pyy-8,AX,16);ctx.fillStyle="#1a0f00";ctx.textAlign="left";ctx.fillText((info.ok?"PTB ":"PTB? ")+fmtP(info.ptb,hi),plotW+4,pyy);
@@ -2605,7 +2603,6 @@ setInterval(function(){
       var t=text+" "+fmtP(p,p)+(y<yy?" ↑":(y>yy?" ↓":"")),w=ctx.measureText(t).width+10;
       ctx.fillStyle=col;ctx.fillRect(x,yy-9,w,18);ctx.fillStyle="#14100a";ctx.fillText(t,x+5,yy);ctx.restore();
     }
-    line(L[1],"#ffd84a",[],"TWAP 60с "+(cb?"Coinbase (примерный)":"Chainlink")+(L[2]===0?" неполный":""),8);
     if(PTB.v)line(PTB.v,"#ff8a3d",[7,4],"ЦЕЛЬ Polymarket",Math.max(8,g.plotW*0.55));
   };
 })();
@@ -2809,6 +2806,90 @@ setInterval(function(){
     oth[m].textContent=h;
   },250);
   apply();
+})();
+// ───── ADDON-v28: мелкие свечи токена внутри текущего окна (кнопка «токен» на нижнем графике) ─────
+(function(){
+  var on=false,TF=5,T=[],VOL=[];
+  try{on=localStorage.getItem("tok28")==="1";TF=Number(localStorage.getItem("tok28tf"))||5}catch(e){}
+  function put(n,v){try{localStorage.setItem(n,v)}catch(e){}}
+  function side(){return ONE.on?ONE.side:"Up"}
+  var ref=el("lnBn"),wrap=ref.parentNode,first=wrap.firstChild,tfs=[];
+  var btn=document.createElement("button");btn.textContent="токен";btn.title="свечи токена вместо Binance";wrap.insertBefore(btn,first);
+  [[5,"5с"],[15,"15с"],[60,"1м"]].forEach(function(z){
+    var b=document.createElement("button");b.textContent=z[1];b.onclick=function(){TF=z[0];put("tok28tf",TF);show()};wrap.insertBefore(b,first);tfs.push([b,z[0]]);
+  });
+  function show(){
+    btn.className="btn sm"+(on?" on":"");
+    tfs.forEach(function(x){x[0].style.display=on?"":"none";x[0].className="btn sm"+(x[1]===TF?" on":"")});
+    ["bnS"].forEach(function(i){el(i).style.display=on?"none":""});
+    Array.prototype.forEach.call(wrap.querySelectorAll("button"),function(b){
+      if(b!==btn&&!tfs.some(function(x){return x[0]===b}))b.style.display=on?"none":"";
+    });
+  }
+  btn.onclick=function(){on=!on;put("tok28",on?"1":"0");show()};show();
+
+  // цены храним всегда как цену Up
+  var oClear=clearAll;clearAll=function(){oClear();T=[];VOL=[]};
+  var oAdd=addTrades;addTrades=function(list,hist){
+    oAdd(list,hist);
+    list.forEach(function(a){
+      var p=a[2]?100-a[4]*100:a[4]*100;
+      VOL.push([a[1],a[5]]);
+      if(hist)T.push([a[1],p]); // то, что было до открытия страницы, берём из сделок
+    });
+    if(hist)T.sort(function(x,y){return x[0]-y[0]});
+  };
+  setInterval(function(){
+    var v=V.Up;
+    if(M&&NAV&&NAV.state==="live"&&v.have)T.push([Date.now()+skew,(v.bb+v.ba)/2]); // живая цена: середина стакана
+    if(T.length>8000)T.splice(0,T.length-8000);
+    if(VOL.length>20000)VOL.splice(0,VOL.length-20000);
+  },200);
+
+  var oDraw=drawChart;drawChart=function(n,dt){
+    if(n!=="bn"||!on){oDraw(n,dt);return}
+    var cv=CH.bn.cv,W=cv.clientWidth,Ht=cv.clientHeight,dpr=window.devicePixelRatio||1;if(!W||!Ht)return;
+    if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(Ht*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(Ht*dpr)}
+    var ctx=cv.getContext("2d"),C=palette();
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,Ht);ctx.font="11px "+FAM;ctx.textBaseline="middle";ctx.textAlign="left";
+    if(!M||!T.length){ctx.fillStyle=C.mut;ctx.fillText("ждём цены токена…",10,20);return}
+    var dn=side()==="Down",AX=48,TP=10,BH=20,VH=36,pw=W-AX,ph=Ht-TP-BH-VH,len=M.closeMs-M.openMs,cnt=Math.ceil(len/(TF*1000)),slot=pw/cnt;
+    var K=[],vol=[],i,k0,p,idx,lo=100,hi=0,maxV=1;
+    for(i=0;i<T.length;i++){
+      idx=Math.floor((T[i][0]-M.openMs)/(TF*1000));if(idx<0||idx>=cnt)continue;
+      p=dn?100-T[i][1]:T[i][1];k0=K[idx];
+      if(!k0)K[idx]={o:p,h:p,l:p,c:p};else{k0.h=Math.max(k0.h,p);k0.l=Math.min(k0.l,p);k0.c=p}
+    }
+    for(i=0;i<VOL.length;i++){idx=Math.floor((VOL[i][0]-M.openMs)/(TF*1000));if(idx<0||idx>=cnt)continue;vol[idx]=(vol[idx]||0)+VOL[i][1];if(vol[idx]>maxV)maxV=vol[idx]}
+    K.forEach(function(x){lo=Math.min(lo,x.l);hi=Math.max(hi,x.h)});
+    if(lo>hi){ctx.fillStyle=C.mut;ctx.fillText("ждём цены токена…",10,20);return}
+    // шкала подстраивается под ход цены, но не уже 10¢
+    var pad0=Math.max((hi-lo)*0.1,(10-(hi-lo))/2,1);lo=Math.max(0,lo-pad0);hi=Math.min(100,hi+pad0);
+    var Y=function(q){return TP+(hi-q)/(hi-lo)*ph},step=Math.max(1,niceStep((hi-lo)/5)),g;
+    for(g=Math.ceil(lo/step)*step;g<=hi;g+=step){ctx.fillStyle=C.grid;ctx.fillRect(0,Y(g),pw,1);ctx.fillStyle=C.mut;ctx.fillText(Math.round(g)+"¢",pw+6,Y(g))}
+    if(lo<50&&hi>50){ctx.fillStyle=C.grid2;ctx.fillRect(0,Y(50),pw,1)}
+    var lastC=null;
+    for(i=0;i<cnt;i++){
+      k0=K[i];var x=i*slot+slot/2,w=Math.max(1,slot*0.68);
+      if(vol[i]){ctx.fillStyle=C.grid2;var vh=vol[i]/maxV*(VH-4);ctx.fillRect(x-w/2,Ht-BH-vh,w,vh)}
+      if(!k0)continue;
+      ctx.fillStyle=k0.c>=k0.o?"#24c87d":"#f05064";
+      ctx.fillRect(Math.round(x)-0.5,Y(k0.h),1,Math.max(1,Y(k0.l)-Y(k0.h)));
+      ctx.fillRect(x-w/2,Math.min(Y(k0.o),Y(k0.c)),w,Math.max(1,Math.abs(Y(k0.o)-Y(k0.c))));
+      lastC=k0.c;
+    }
+    ctx.textAlign="center";ctx.fillStyle=C.mut;
+    for(i=0;i<=len/60000;i+=(len>300000?3:1)){var tx=i*60000/len*pw;ctx.fillText(i+"м",Math.max(10,Math.min(pw-10,tx)),Ht-BH/2)}
+    ctx.textAlign="left";
+    // твоя цена входа
+    var S=PS(),ps=S?S.pos[side()]:null;
+    if(ps&&ps.n&&ps.avg>lo&&ps.avg<hi){
+      var ey=Y(ps.avg);ctx.save();ctx.setLineDash([5,4]);ctx.strokeStyle="#ff9a2e";ctx.beginPath();ctx.moveTo(0,ey);ctx.lineTo(pw,ey);ctx.stroke();ctx.restore();
+      ctx.fillStyle="#ff9a2e";ctx.fillText("вход "+ps.avg.toFixed(1)+"¢",6,ey-8);
+    }
+    if(lastC!==null){var yy=Y(lastC);ctx.fillStyle="#3f8fe8";ctx.fillRect(pw,yy-8,AX,16);ctx.fillStyle="#fff";ctx.fillText(Math.round(lastC)+"¢",pw+6,yy)}
+  };
+  var oUI=chartUI;chartUI=function(){oUI();if(on)el("bnT").textContent="Токен "+side().toUpperCase()+" "+coin};
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
