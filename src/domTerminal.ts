@@ -2763,6 +2763,96 @@ var THC={up:"#24c87d",dn:"#f05064"},SKIN=false;
   document.head.appendChild(c);
   var oD=draw;draw=function(t,dt){var f=FAM;if(SKIN)FAM="Verdana,Geneva,sans-serif";try{oD(t,dt)}finally{FAM=f}};
 })();
+// ───── «опережалка»: Binance против цены, по которой считают итог, по секундам (кнопка на нижнем графике) ─────
+(function(){
+  var on=false,SEC=60,P=[],ID="",flashAt=0;
+  try{on=localStorage.getItem("lead1")==="1";SEC=Number(localStorage.getItem("lead1s"))||60}catch(e){}
+  function put(n,v){try{localStorage.setItem(n,v)}catch(e){}}
+  var ref=el("lnBn"),wrap=ref.parentNode,first=wrap.firstChild,old=Array.prototype.slice.call(wrap.querySelectorAll("button")),secs=[];
+  var btn=document.createElement("button");btn.textContent="опережалка";btn.title="включить / выключить";wrap.insertBefore(btn,first);
+  [30,60,90].forEach(function(n){
+    var b=document.createElement("button");b.textContent=n+"с";b.onclick=function(){this.blur();SEC=n;put("lead1s",n);show()};wrap.insertBefore(b,first);secs.push([b,n]);
+  });
+  function show(){
+    btn.className="btn sm"+(on?" on":"");
+    secs.forEach(function(x){x[0].style.display=on?"":"none";x[0].className="btn sm"+(x[1]===SEC?" on":"")});
+    old.forEach(function(b){b.style.display=on?"none":""});
+    el("bnS").style.display=on?"none":"";
+  }
+  btn.onclick=function(){this.blur();on=!on;put("lead1",on?"1":"0");show()};show();
+
+  setInterval(function(){
+    var a=CH.cl,id=coin+"|"+a.src;if(id!==ID){ID=id;P=[];flashAt=0}
+    var now=Date.now();
+    if(a.px&&CH.bn.px&&now-CH.bn.wsAt<3000&&now-a.tickAt<8000)P.push([now,CH.bn.px,a.px]);
+    while(P.length&&now-P[0][0]>95000)P.shift();
+  },100);
+  // обычная разница между источниками: середина за минуту без последних 5 секунд
+  function offset(now){
+    var d=[],i;for(i=0;i<P.length;i++)if(now-P[i][0]>5000&&now-P[i][0]<65000)d.push(P[i][1]-P[i][2]);
+    if(d.length<50)return null;
+    d.sort(function(a,b){return a-b});
+    var m=d[d.length>>1],dev=d.map(function(x){return Math.abs(x-m)}).sort(function(a,b){return a-b});
+    return{m:m,noise:dev[dev.length>>1]};
+  }
+  function goal(){
+    var a=CH.cl,i;if(!M||a.src==="cb")return null;
+    for(i=0;i<a.tw.length;i++)if(a.tw[i][0]>=M.openMs)return a.tw[i][0]<M.openMs+3000?a.tw[i][1]:null;
+    return null;
+  }
+
+  var oDraw=drawChart;drawChart=function(n,dt){
+    if(n!=="bn"||!on){oDraw(n,dt);return}
+    var cv=CH.bn.cv,W=cv.clientWidth,H=cv.clientHeight,dpr=window.devicePixelRatio||1;if(!W||!H)return;
+    if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+    var ctx=cv.getContext("2d"),C=palette(),now=Date.now(),AX=72,TP=44,BH=20,pw=W-AX,ph=H-TP-BH,i;
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);ctx.textBaseline="middle";ctx.textAlign="left";ctx.font="11px "+FAM;
+    var off=offset(now);
+    if(!off||!P.length||now-P[P.length-1][0]>5000){ctx.fillStyle=C.mut;ctx.fillText("собираю цены… (нужно около 10 секунд)",10,20);return}
+    var from=now-SEC*1000,V0=P.filter(function(x){return x[0]>=from-1500});
+    var last=V0[V0.length-1],bn=last[1]-off.m,cl=last[2],g=goal(),real=CH.cl.src!=="cb";
+    var lo=1e18,hi=-1e18;V0.forEach(function(x){lo=Math.min(lo,x[1]-off.m,x[2]);hi=Math.max(hi,x[1]-off.m,x[2])});
+    if(g&&Math.abs(g-cl)<cl*0.004){lo=Math.min(lo,g);hi=Math.max(hi,g)}
+    var pd=Math.max((hi-lo)*0.12,cl*0.00005);lo-=pd;hi+=pd;
+    var X=function(t){return (t-from)/(SEC*1000)*pw},Y=function(p){return TP+(hi-p)/(hi-lo)*ph};
+    var step=niceStep((hi-lo)/4),gp;
+    for(gp=Math.ceil(lo/step)*step;gp<hi;gp+=step){ctx.fillStyle=C.grid;ctx.fillRect(0,Y(gp),pw,1);ctx.fillStyle=C.mut;ctx.fillText(fmtP(gp,hi),pw+6,Y(gp))}
+    ctx.textAlign="center";ctx.fillStyle=C.mut;
+    [0.25,0.5,0.75].forEach(function(f){ctx.fillText("-"+Math.round(SEC*(1-f))+"с",pw*f,H-BH/2)});
+    ctx.textAlign="left";
+    // где Binance ушёл вперёд
+    var gap=bn-cl,need=Math.max(off.noise*4,cl*0.00012);
+    if(Math.abs(gap)>need)flashAt=now;
+    var flash=now-flashAt<1500;
+    if(flash){ctx.fillStyle="rgba(255,196,0,.18)";ctx.fillRect(X(now-5000),TP,pw-X(now-5000),ph)}
+    if(g){
+      var gy=Y(g);
+      if(gy>TP&&gy<TP+ph){ctx.save();ctx.setLineDash([6,4]);ctx.strokeStyle="#f08c00";ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(0,gy);ctx.lineTo(pw,gy);ctx.stroke();ctx.restore();ctx.fillStyle="#f08c00";ctx.fillText("ЦЕЛЬ "+fmtP(g,hi),6,gy-8)}
+    }
+    ctx.save();ctx.beginPath();ctx.rect(0,TP,pw,ph);ctx.clip();
+    ctx.lineJoin="round";ctx.strokeStyle="#c00000";ctx.lineWidth=2;ctx.beginPath();
+    V0.forEach(function(x,j){if(!j)ctx.moveTo(X(x[0]),Y(x[2]));else{ctx.lineTo(X(x[0]),Y(V0[j-1][2]));ctx.lineTo(X(x[0]),Y(x[2]))}});ctx.stroke();
+    ctx.strokeStyle="#1a78d0";ctx.lineWidth=1.6;ctx.beginPath();
+    V0.forEach(function(x,j){if(j)ctx.lineTo(X(x[0]),Y(x[1]-off.m));else ctx.moveTo(X(x[0]),Y(x[1]-off.m))});ctx.stroke();ctx.restore();
+    // метки цен, чтобы не налезали друг на друга
+    var yb=Y(bn),yc=Y(cl);if(Math.abs(yb-yc)<17){var mid=(yb+yc)/2,s0=yb<=yc?-1:1;yb=mid+s0*9;yc=mid-s0*9}
+    ctx.font="bold 11px "+FAM;
+    [[yb,bn,"#1a78d0"],[yc,cl,"#c00000"]].forEach(function(z){ctx.fillStyle=z[2];ctx.fillRect(pw,z[0]-8,AX,16);ctx.fillStyle="#fff";ctx.fillText(fmtP(z[1],hi),pw+4,z[0])});
+    // сверху: насколько выше или ниже цели (по цене, которая считает итог)
+    if(g){
+      var d=cl-g,up=d>=0;ctx.font="bold 24px "+FAM;ctx.fillStyle=up?"#0a8a12":"#c00000";
+      var t=(up?"▲ +":"▼ −")+fmtP(Math.abs(d),cl);ctx.fillText(t,10,20);var tw=ctx.measureText(t).width;
+      var left=Math.max(0,Math.ceil((M.closeMs-(now+skew))/1000));
+      ctx.font="11px "+FAM;ctx.fillStyle=C.tx;ctx.fillText((up?"выше":"ниже")+" цели · "+Math.floor(left/60)+":"+pad(left%60),20+tw,20);
+    }else{ctx.font="11px "+FAM;ctx.fillStyle=C.mut;ctx.fillText(real?"цель этого окна неизвестна":"нет Chainlink: цель не показываю",10,20)}
+    if(flash&&Math.abs(gap)>need/2){
+      var lab="⚡ Binance впереди на "+(gap>0?"+":"−")+fmtP(Math.abs(gap),cl);ctx.font="bold 12px "+FAM;var lw=ctx.measureText(lab).width+16;
+      ctx.fillStyle="#ffc400";ctx.fillRect(pw-lw-6,TP+6,lw,22);ctx.fillStyle="#000";ctx.fillText(lab,pw-lw+2,TP+17);
+    }
+    ctx.font="11px "+FAM;ctx.fillStyle="#1a78d0";ctx.fillText("— Binance",10,36);ctx.fillStyle="#c00000";ctx.fillText(real?"— Chainlink (считает итог)":"— Coinbase (не Chainlink)",90,36);
+  };
+  var oUI=chartUI;chartUI=function(){oUI();if(on)el("bnT").textContent="Опережалка "+coin};
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
