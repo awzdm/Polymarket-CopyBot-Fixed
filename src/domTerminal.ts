@@ -2414,12 +2414,17 @@ var THC={up:"#24c87d",dn:"#f05064"};
 })();
 // ───── «вряд ли вернётся»: насколько часто свеча возвращалась, уйдя так же далеко (только подсказка, ничего не покупает) ─────
 (function(){
-  var DAYS=3,LIM=10,H=null,hKey="",hAt=0,busy=false,R=[],sigNow=null,oAt=0,OPEN={},rAt=0;
+  var SP={cl:[],bn:[]},spKey="",DAYS=3,LIM=10,H=null,hKey="",hAt=0,busy=false,R=[],sigNow=null,oAt=0,OPEN={},rAt=0;
   try{LIM=Number(localStorage.getItem("ret30"))===5?5:10}catch(e){}
   var bar=document.createElement("div");bar.id="retBar";
-  bar.style.cssText="flex:none;margin-bottom:6px;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--panel);font-variant-numeric:tabular-nums;line-height:1.45";
-  bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><button class="btn sm" id="retLim" title="порог сигнала"></button></div><div id="retS" class="mut" style="font-size:11px"></div>';
-  el("charts").insertBefore(bar,el("charts").firstChild);
+  bar.style.cssText="flex:none;margin-bottom:6px;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--panel);font-variant-numeric:tabular-nums;line-height:1.45;flex:none;height:60px;overflow:hidden;white-space:nowrap";
+  bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><button class="btn sm" id="retLim" title="порог сигнала"></button></div><div id="retS" class="mut" style="font-size:11px;overflow:hidden;text-overflow:ellipsis"></div>';
+  var grid=el("main").querySelector(".grid"),col=document.createElement("div"),st=document.createElement("style");
+  col.id="lcol";col.style.cssText="display:flex;flex-direction:column;min-width:0;min-height:0";
+  grid.parentNode.insertBefore(col,grid);col.appendChild(bar);col.appendChild(grid);
+  st.textContent="#lcol>.grid{flex:1 1 0;height:auto}@media (max-width:900px){body:not(.embed) #lcol>.grid{flex:none;height:85vh}}";
+  document.head.appendChild(st);
+  setTimeout(function(){window.dispatchEvent(new Event("resize"))},60);
   function limTxt(){el("retLim").textContent="порог "+LIM+" из 100"}
   el("retLim").onclick=function(){LIM=LIM===10?5:10;try{localStorage.setItem("ret30",String(LIM))}catch(e){}limTxt()};limTxt();
 
@@ -2472,25 +2477,48 @@ var THC={up:"#24c87d",dn:"#f05064"};
     el("retT").innerHTML=title;el("retS").innerHTML=sub||"";
     var col=cls?"var(--"+cls+")":"var(--line)";bar.style.borderColor=col;bar.style.borderLeftColor=col;
   }
+  function avgFrom(list,from,now){
+    var i,area=0,cov=0,a,b;
+    for(i=0;i<list.length;i++){
+      a=Math.max(list[i][0],from);b=Math.min(i+1<list.length?list[i+1][0]:now,list[i][0]+3000);
+      if(b>a){area+=list[i][1]*(b-a);cov+=b-a}
+    }
+    return cov>0&&cov>=(now-from)*0.9?area/cov:null;
+  }
+  function sample(){
+    var now=Date.now()+skew,a=CH.cl;
+    if(spKey!==coin){spKey=coin;SP={cl:[],bn:[]}}
+    if(a.src!=="cb"&&a.st&&a.st.ok&&a.px)SP.cl.push([now,a.px]);
+    if(CH.bn.px&&Date.now()-CH.bn.wsAt<3000)SP.bn.push([now,CH.bn.px]);
+    ["cl","bn"].forEach(function(k){while(SP[k].length&&now-SP[k][0][0]>70000)SP[k].shift()});
+  }
   setInterval(function(){
-    load();
+    load();sample();
     if(!M||!NAV||NAV.state!=="live")return show('<span class="mut">Возврат: окно сейчас не идёт</span>');
     var left=(M.closeMs-(Date.now()+skew))/1000;
-    if(left<=60)return show('<span class="mut">Последняя минута: не считаю</span>',"итог берётся средней ценой за эту минуту, тут моя статистика не подходит");
+    if(left<=0)return show('<span class="mut">Окно закончилось</span>');
     if(!H||!sigNow||Date.now()-oAt>20000)return show('<span class="mut">Возврат: собираю свечи…</span>',"нужен доступ к Binance");
     var px,open,src,a=CH.cl;
-    var goal=null,i;
+    var goal=null,i,list=SP.bn;
     for(i=0;i<a.tw.length;i++)if(a.tw[i][0]>=M.openMs){if(a.tw[i][0]<M.openMs+3000)goal=a.tw[i][1];break}
-    if(a.src!=="cb"&&a.st&&a.st.ok&&a.px&&goal){px=a.px;open=goal;src="Chainlink от цены-цели"}
-    else{px=CH.bn.px;open=OPEN[M.openMs];src="Binance от открытия свечи, это не цена Polymarket"}
+    if(a.src!=="cb"&&a.st&&a.st.ok&&a.px&&goal){px=a.px;open=goal;src="Chainlink от цены-цели";list=SP.cl}
+    else{px=CH.bn.px;open=OPEN[M.openMs];src="по Binance, не Polymarket"}
     if(!px||!open)return show('<span class="mut">Возврат: жду цену</span>');
-    var d=px-open,up=d>0,r=d?chance(Math.abs(d/open)/(sigNow*Math.sqrt(left/60))):null;
-    var head=(up?"▲ +":"▼ −")+fmtP(Math.abs(d),px)+" · осталось "+Math.floor(left/60)+":"+pad(Math.floor(left%60));
+    // T: сколько «минут движения» ещё может изменить итог. Итог = средняя цена за последнюю минуту
+    var mean=px,T=(left-40)/60,note="";
+    if(left<=60){
+      var done=60-left,av=done>1?avgFrom(list,M.closeMs-60000,Date.now()+skew):px;
+      if(av===null)return show('<span class="mut">Последняя минута: не видел её начало</span>',"посчитаю со следующего окна");
+      mean=(av*done+px*left)/60;T=left*left*left/648000;
+      note=" · минута набрана на "+Math.round(done/60*100)+"%";
+    }
+    var d=mean-open,up=d>0,r=d?chance(Math.abs(d/open)/(sigNow*Math.sqrt(T))):null;
+    var head=(up?"▲ +":"▼ −")+fmtP(Math.abs(d),px)+(left<=60?" средняя":"")+" · осталось "+Math.floor(left/60)+":"+pad(Math.floor(left%60));
     if(r===null)return show(head,src);
     var hot=r<=LIM,t=up?"Up":"Down",v=V[t],price="";
     if(v.have){var w=100-r;price=" · "+t+" стоит "+v.ba+"¢"+(v.ba>=w?" (дорого: по статистике выигрывает "+w+" из 100)":"")}
     show(head+(hot?' · <span class="'+(up?"pos":"neg")+'">вряд ли вернётся</span>':' · <span class="mut">ещё может вернуться</span>'),
-      "из 100 похожих случаев вернулись <b>"+r+"</b>"+price+"<br>"+src,hot?(up?"pos":"neg"):"");
+      "вернулись <b>"+r+"</b> из 100"+price+note+" · "+src,hot?(up?"pos":"neg"):"");
   },250);
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
