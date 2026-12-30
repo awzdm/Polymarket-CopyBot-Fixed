@@ -2548,6 +2548,55 @@ var THC={up:"#24c87d",dn:"#f05064"};
       "вернулись <b>"+r+"</b> из 100"+price+note+" · "+src,hot?(up?"pos":"neg"):"");
   },250);
 })();
+// ───── замок на покупки: пока до конца окна больше выбранного, купить нельзя. Выход и снятие заявок работают всегда ─────
+(function(){
+  var LOCK=0,wasLocked={};
+  function read(){try{LOCK=Math.max(0,Number(localStorage.getItem("lock1"))||0)}catch(e){}}
+  read();
+  function txt(s){return Math.floor(s/60)+":"+pad(s%60)}
+  // сколько секунд ещё закрыто (0 = можно)
+  function lockLeft(){
+    if(!LOCK||!M)return 0;
+    return Math.max(0,Math.ceil((M.closeMs-(Date.now()+skew))/1000-LOCK));
+  }
+  function stop(){var l=lockLeft();if(!l)return false;toast("🔒 Покупки закрыты ещё "+txt(l));beep("err");return true}
+  function opens(t,side){var S=PS(),n=S?S.pos[t].n:0;return side==="BUY"?n>=0:n<=0}
+  var oM=mktOrder;mktOrder=function(t,side,n){if(opens(t,side)&&stop())return 0;return oM(t,side,n)};
+  var oU=buyUsd;buyUsd=function(t,usd){if(stop())return;oU(t,usd)};
+  var oL=placeLimit;placeLimit=function(t,side,q,n){if(opens(t,side)&&stop())return;oL(t,side,q,n)};
+  var oP=setPend;setPend=function(t,q){if(stop())return;oP(t,q)};
+  var oC=chaseBuy;chaseBuy=function(t,n){if(stop())return;oC(t,n)};
+
+  var sel=document.createElement("select");sel.title="покупки откроются, когда до конца окна останется столько";
+  sel.style.cssText="background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit";
+  [[0,"🔓 замок выкл"],[15,"🔒 до 0:15"],[30,"🔒 до 0:30"],[60,"🔒 до 1:00"],[90,"🔒 до 1:30"],[120,"🔒 до 2:00"],[180,"🔒 до 3:00"],[240,"🔒 до 4:00"],[-1,"своё время…"]].forEach(function(x){
+    var o=document.createElement("option");o.value=x[0];o.textContent=x[1];sel.appendChild(o);
+  });
+  function show(){
+    var has=Array.prototype.some.call(sel.options,function(o){return Number(o.value)===LOCK});
+    if(!has){var o=document.createElement("option");o.value=LOCK;o.textContent="🔒 до "+txt(LOCK);sel.insertBefore(o,sel.lastChild)}
+    sel.value=String(LOCK);
+  }
+  sel.onchange=function(){
+    var n=Number(sel.value);sel.blur();
+    if(n<0){var v=prompt("Открывать покупки, когда до конца окна останется (секунд):",LOCK||60);n=v===null?LOCK:Math.max(0,Math.round(Number(v))||0)}
+    LOCK=n;wasLocked={};try{localStorage.setItem("lock1",String(n))}catch(e){}show();
+  };
+  el("acts").insertBefore(sel,el("acts").firstChild);show();
+  window.addEventListener("storage",function(e){if(e.key==="lock1"){read();show()}});
+
+  var tags=["cUp","cDn"].map(function(id){
+    var box=el(id).parentNode,d=document.createElement("div");box.style.position="relative";
+    d.style.cssText="display:none;position:absolute;left:50%;top:38px;transform:translateX(-50%);z-index:5;pointer-events:none;white-space:nowrap;padding:5px 12px;border-radius:8px;background:#e0314b;color:#fff;font-weight:700;font-variant-numeric:tabular-nums";
+    box.appendChild(d);return d;
+  });
+  setInterval(function(){
+    var l=lockLeft(),key=M?M.slug:"";
+    tags.forEach(function(d){d.style.display=l?"block":"none";if(l)d.textContent="🔒 покупки через "+txt(l)});
+    if(l)wasLocked[key]=1;
+    else if(LOCK&&wasLocked[key]&&M&&M.closeMs>Date.now()+skew){delete wasLocked[key];toast("🔓 Можно торговать");beep("in")}
+  },200);
+})();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
