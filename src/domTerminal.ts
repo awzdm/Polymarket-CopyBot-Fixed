@@ -1994,9 +1994,9 @@ function mockBin(gen){
 // итог окна: TWAP сейчас против цены-цели (TWAP на старте окна)
 function twInfo(){
   var ch=CH.cl;if(!ch.tw.length||!ch.c.length)return null;
-  var t0=ch.c[ch.c.length-1].t,ptb=null,i;
-  for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){ptb=ch.tw[i][1];break}}
-  if(ptb===null)ptb=ch.tw[ch.tw.length-1][1];
+  var t0=M?M.openMs:ch.c[ch.c.length-1].t,ptb=null,i;
+  for(i=0;i<ch.tw.length;i++){if(ch.tw[i][0]>=t0){if(ch.tw[i][0]<t0+3000)ptb=ch.tw[i][1];break}}
+  if(ptb===null)return null;
   var last=ch.tw[ch.tw.length-1][1];
   return{ptb:ptb,last:last,diff:last-ptb,t0:t0};
 }
@@ -2764,6 +2764,9 @@ var THC={up:"#24c87d",dn:"#f05064"};
     g.fillStyle="#0a8fe0";if(bp)g.fillText("Binance "+(ptb?sg(bp-ptb):fmtP(bp,hi)),8,14);
     g.fillStyle="#d67d00";if(cp)g.fillText(name+" "+(ptb?sg(cp-ptb):fmtP(cp,hi)),8,34);
     g.fillStyle=C.tx;if(bp&&cp)g.fillText("разрыв "+sg(bp-cp),190,14);
+    // итог окна считается по TWAP за 60 с, а не по текущей цене
+    if(info){g.fillStyle=info.diff>=0?"#138a1e":"#c00000";g.fillText("TWAP "+(c.st&&c.st.twReal?"":"≈ ")+sg(info.diff)+(info.diff>=0?" → UP":" → DOWN"),190,34)}
+    else{g.fillStyle="#c00000";g.fillText("цена-цель неизвестна",190,34)}
   }
   show();requestAnimationFrame(frame);
 })();
