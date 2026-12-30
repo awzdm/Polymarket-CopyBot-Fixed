@@ -1825,7 +1825,7 @@ function draw(tok,dt){
   ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="left";
   ctx.fillStyle="rgba("+C.sell+",.9)";ctx.fillRect(8,8,Math.max(4,sellT/mxv*pw),14);
   ctx.fillStyle="rgba("+C.buy+",.9)";ctx.fillRect(8,26,Math.max(4,buyT/mxv*pw),14);
-  ctx.fillStyle="#fff";ctx.fillText("прод "+k(sellT),12,15);ctx.fillText("куп "+k(buyT),12,33);
+  ctx.fillStyle=C.tx;ctx.fillText("прод "+k(sellT),12,15);ctx.fillText("куп "+k(buyT),12,33);
   var dl=tt2>0?(buyT-sellT)/tt2*100:0;
   ctx.fillStyle=dl>=0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.fillText("Δ "+(dl>=0?"+":"")+dl.toFixed(1)+"%",8,52);
   if(M){var lf=Math.max(0,Math.round((M.closeMs-(nowMs+skew))/1000));ctx.fillStyle=C.tx;ctx.fillText(Math.floor(lf/60)+":"+pad(lf%60),8,68)}
@@ -2044,7 +2044,7 @@ function drawChart(kind,dt){
   // текущее окно (то, что сейчас торгуется на Polymarket)
   var xw=xl(lastT);ctx.fillStyle="rgba(255,255,255,.045)";ctx.fillRect(xw,TP,plotW-xw,plotH);
   // свечи
-  var UP="#24c87d",DN="#f05064";
+  var UP=THC.up,DN=THC.dn;
   if(ch.line){
     // линия по ценам закрытия; последняя точка — текущая цена
     ctx.save();ctx.strokeStyle="#3f8fe8";ctx.lineWidth=1.8;ctx.lineJoin="round";
@@ -2304,6 +2304,193 @@ el("bDirect").onclick=function(){DB.on=!DB.on;try{localStorage.setItem("direct1"
       fired[key]=1;beep("tp");toast("⏰ До конца окна "+sec+" сек");
       document.body.classList.add("flash");setTimeout(function(){document.body.classList.remove("flash")},1500);
     });
+  },250);
+})();
+var THC={up:"#24c87d",dn:"#f05064"};
+// ───── оформление: темы и мягкое оформление (только внешний вид) ─────
+(function(){
+  // ui: фон, панель, рамка, текст, приглушённый, акцент | cv: цвета стакана | buy/sell: r,g,b
+  function mk(name,light,ui,cv,buy,sell,up,dn){return{name:name,light:light,ui:ui,cv:cv,buy:buy,sell:sell,up:up,dn:dn}}
+  var T={
+    graph:mk("Графит",false,["#111317","#181b21","#282d36","#dce0e6","#858d9a","#5b8def"],["#15181d","#201a1e","#3a272d","#172029","#24384a","#15181d","#3a4350"],"88,157,214","214,96,108","#3fbf8f","#e0646f"),
+    night:mk("Полночь",false,["#0b1020","#121a2e","#222d49","#d8e0f5","#7f8bad","#7c83f7"],["#0e1527","#1d1830","#35254a","#111f38","#1d3763","#0e1527","#31406a"],"96,165,250","240,110,150","#34d3b0","#f2708f"),
+    black:mk("Чёрная",false,["#000000","#0a0a0b","#1f1f23","#d4d4d8","#77777f","#3b82f6"],["#000000","#14090b","#2b1216","#07101a","#10263d","#000000","#2a2d33"],"70,150,225","225,75,90","#22c583","#ef5565"),
+    forest:mk("Лес",false,["#0f1613","#15201c","#24342d","#d9e4dc","#80958a","#3f9d78"],["#121b18","#221c1b","#3a2a27","#13251f","#1f4236","#121b18","#33483f"],"82,183,136","212,122,98","#52b788","#d47a62"),
+    paper:mk("Бумага",true,["#f3efe7","#fbf8f2","#e2dbcd","#2f2a22","#857c6c","#3b6fb6"],["#fbf8f2","#f6e3de","#eec6bd","#e2ecf3","#c3d8ea","#fbf8f2","#cfc6b4"],"52,118,176","188,72,72","#2e8b62","#c2504e"),
+    classic:mk("Классика",false,null,null,null,null,"#24c87d","#f05064")
+  };
+  var id="graph";try{id=localStorage.getItem("th29")||"graph"}catch(e){}
+  if(!T[id])id="graph";
+  var NAMES=["--bg","--panel","--line","--tx","--mut","--acc"],base=palette,cache={};
+  palette=function(){
+    var C=base(),t=T[id];
+    if(!t.ui||pal==="cs")return C; // «как на скрине» остаётся своей палитрой
+    var key=id+"|"+pal;if(cache[key])return cache[key];
+    var o={},k;for(k in C)o[k]=C[k];
+    var c=t.cv;o.bg=c[0];o.askBand=c[1];o.askBest=c[2];o.bidBand=c[3];o.bidBest=c[4];o.spr=c[5];o.bar=c[6];
+    o.tx=t.ui[3];o.mut=t.ui[4];o.sizeT=t.ui[3];o.priceT=t.ui[3];
+    if(pal==="tiger"){o.buy=t.buy;o.sell=t.sell;o.pbuy="rgba("+t.buy+",.6)";o.psell="rgba("+t.sell+",.6)"}
+    return cache[key]=o;
+  };
+  var css=document.createElement("style");
+  css.textContent=
+    "body{letter-spacing:.01em}"+
+    "#bar,.box,#sigBar,#menu,#help,#stats{box-shadow:0 1px 2px rgba(0,0,0,.18),0 6px 18px rgba(0,0,0,.14)}"+
+    "#bar,.box{border-radius:14px}#sigBar{border-radius:12px!important;line-height:1.6}"+
+    ".btn,.chp{transition:background-color .15s,border-color .15s,color .15s,transform .05s}"+
+    ".btn{border-radius:8px}.chp{border-radius:7px}.btn:hover,.chp:hover{border-color:var(--acc)}.btn:active,.chp:active{transform:translateY(1px)}"+
+    ".btn.on:hover{filter:brightness(1.08)}"+
+    ".box h3{font-family:system-ui,-apple-system,Segoe UI,sans-serif;letter-spacing:.02em}"+
+    "#srcBar>span{border-radius:10px!important;background:var(--panel)}"+
+    "::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px}::-webkit-scrollbar-track{background:transparent}"+
+    "#thPop{display:none;position:fixed;top:66px;right:8px;z-index:13;padding:8px;gap:4px;flex-direction:column;min-width:150px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.45)}"+
+    "#thPop.show{display:flex}#thPop button{display:flex;gap:8px;align-items:center}#thPop i{width:14px;height:14px;border-radius:50%;border:1px solid var(--line);flex:none}";
+  document.head.appendChild(css);
+  var pop=document.createElement("div");pop.id="thPop";document.body.appendChild(pop);
+  var open=document.createElement("button");open.className="btn";open.textContent="🎨";open.title="темы";el("acts").appendChild(open);
+  var items={};
+  Object.keys(T).forEach(function(k){
+    var b=document.createElement("button"),dot=document.createElement("i");
+    dot.style.background=T[k].ui?"linear-gradient(135deg,"+T[k].ui[0]+" 50%,"+T[k].ui[5]+" 50%)":"linear-gradient(135deg,#090d13 50%,#3f8fe8 50%)";
+    b.appendChild(dot);b.appendChild(document.createTextNode(T[k].name));
+    b.onclick=function(){set(k)};pop.appendChild(b);items[k]=b;
+  });
+  function apply(){
+    var t=T[id],r=document.documentElement,i;
+    r.classList.toggle("light",t.light);
+    for(i=0;i<NAMES.length;i++){if(t.ui)r.style.setProperty(NAMES[i],t.ui[i]);else r.style.removeProperty(NAMES[i])}
+    ["--pos","--upc","--neg"].forEach(function(n){if(t.ui)r.style.setProperty(n,n==="--neg"?t.dn:t.up);else r.style.removeProperty(n)});
+    THC.up=t.up;THC.dn=t.dn;
+    for(var k in items)items[k].className="btn"+(k===id?" on":"");
+    applyPal();tapeDirty=true;
+  }
+  function set(k){id=k;try{localStorage.setItem("th29",k)}catch(e){}save();apply()}
+  open.onclick=function(e){e.stopPropagation();pop.classList.toggle("show")};
+  document.addEventListener("pointerdown",function(e){if(!pop.contains(e.target)&&e.target!==open)pop.classList.remove("show")},true);
+  el("theme").onclick=function(){set(T[id].light?"graph":"paper")};
+  window.addEventListener("storage",function(e){if(e.key==="th29"&&T[e.newValue]){id=e.newValue;apply()}}); // режим двух монет
+  apply();
+})();
+// ───── удобство: полоска окна, карточка позиции, крупные кнопки (только внешний вид) ─────
+(function(){
+  var c=document.createElement("style"),B="body:not(.embed) ";
+  c.textContent=
+    B+"#bar{position:relative;height:66px;overflow:visible}"+B+"#tmr{font-size:30px;line-height:1.05}"+
+    "#winBar{position:absolute;left:14px;right:14px;bottom:4px;height:4px;border-radius:4px;background:var(--line);overflow:hidden}"+
+    "#winBar i{display:block;height:100%;width:0;background:var(--acc);transition:width .25s linear}#winBar.hot i{background:var(--neg)}"+
+    B+".foot{height:158px;padding:6px 8px}"+B+".foot .frow{margin:3px 0}"+
+    B+".foot .chp{padding:5px 4px;font-size:13px;flex:1 1 0;text-align:center;white-space:nowrap}"+B+".foot input{font-size:13px;padding:4px 6px;width:52px;flex:none}"+
+    B+".foot .frow:first-child{flex-wrap:nowrap;gap:4px}"+B+".foot .frow:first-child>div,"+B+".foot .frow:first-child>span:not(.chp):not(.mut){display:contents}"+B+".foot .frow:first-child .mut{display:none}"+
+    B+"#posUp,"+B+"#posDown{height:50px}"+
+    B+".foot .frow:last-child .btn{padding:7px 16px;font-size:13px;font-weight:600}"+B+"#exitUp,"+B+"#exitDown{border-color:var(--acc);min-width:130px}"+
+    ".pc{display:flex;align-items:center;justify-content:space-between;gap:10px;height:48px;padding:0 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--bg)}"+
+    ".pc.g{border-left-color:var(--pos)}.pc.r{border-left-color:var(--neg)}"+
+    ".pc div{overflow:hidden;text-overflow:ellipsis;min-width:0}.pc b.big{font-size:22px;flex:none}.pc span{display:block;font-size:11px}";
+  document.head.appendChild(c);
+  var wb=document.createElement("div");wb.id="winBar";wb.innerHTML="<i></i>";el("bar").appendChild(wb);
+  setInterval(function(){
+    var f=0,left=0;
+    if(M&&NAV&&NAV.state==="live"){left=M.closeMs-(Date.now()+skew);f=Math.max(0,Math.min(1,left/(M.closeMs-M.openMs)))}
+    wb.firstChild.style.width=(f*100)+"%";wb.className=f>0&&left<=30000?"hot":"";
+  },200);
+  var oFoot=footUI;footUI=function(){
+    oFoot();
+    if(EMB)return;
+    var S=PS();if(!S)return;
+    ["Up","Down"].forEach(function(t){
+      var box=el("pos"+t),p=S.pos[t],v=V[t],rl=S.rl[t],i,no=0,hide=box.innerHTML.indexOf("•••")>=0;
+      for(i=0;i<S.orders.length;i++)if(S.orders[i].tok===t)no++;
+      var m=function(x){return hide?"•••":money(x)},lim=no?" · лимиток "+no:"",h;
+      if(!p.n)h='<div class="pc"><div>Позиции нет<span class="mut">реал '+m(rl)+lim+'</span></div></div>';
+      else{
+        var mk=v.have?(p.n>0?v.bb:v.ba):p.avg,un=p.n*(mk-p.avg)/100;
+        h='<div class="pc '+(un>=0?"g":"r")+'"><div><b>'+(p.n>0?"+":"")+Math.round(p.n)+' шт</b> по '+p.avg.toFixed(1)+'¢'+(p.rlp?' · ТВХ '+beOf(p).toFixed(1)+'¢':"")+
+          '<span class="mut">реал '+m(rl)+' · итого '+m(un+rl)+lim+'</span></div><b class="big '+(un>=0?"pos":"neg")+'" title="нереализованный">'+m(un)+'</b></div>';
+      }
+      box.innerHTML=h;
+    });
+  };
+  setTimeout(function(){window.dispatchEvent(new Event("resize"))},50);
+})();
+// ───── «вряд ли вернётся»: насколько часто свеча возвращалась, уйдя так же далеко (только подсказка, ничего не покупает) ─────
+(function(){
+  var DAYS=3,LIM=10,H=null,hKey="",hAt=0,busy=false,R=[],sigNow=null,oAt=0,OPEN={},rAt=0;
+  try{LIM=Number(localStorage.getItem("ret30"))===5?5:10}catch(e){}
+  var bar=document.createElement("div");bar.id="retBar";
+  bar.style.cssText="flex:none;margin-bottom:6px;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--panel);font-variant-numeric:tabular-nums;line-height:1.45";
+  bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><button class="btn sm" id="retLim" title="порог сигнала"></button></div><div id="retS" class="mut" style="font-size:11px"></div>';
+  el("charts").insertBefore(bar,el("charts").firstChild);
+  function limTxt(){el("retLim").textContent="порог "+LIM+" из 100"}
+  el("retLim").onclick=function(){LIM=LIM===10?5:10;try{localStorage.setItem("ret30",String(LIM))}catch(e){}limTxt()};limTxt();
+
+  function get(sym,extra){return fetch("https://fapi.binance.com/fapi/v1/klines?symbol="+sym+"&interval=1m"+extra).then(function(r){return r.json()}).then(function(a){if(!Array.isArray(a))throw new Error("нет свечей");return a})}
+  // насколько резво ходит цена: средний ход за минуту по последним 60 минутам перед i
+  function sig(c,i){var s=0,n=0,j,x;for(j=Math.max(1,i-60);j<i;j++){x=(c[j][2]-c[j-1][2])/c[j-1][2];s+=x*x;n++}return n>=30?Math.sqrt(s/n):null}
+  // по прошлым окнам: как далеко ушла (с поправкой на оставшееся время) и вернулась ли
+  function build(c,w){
+    var out=[],i,k,len=w*60000;
+    for(i=60;i+w<=c.length;i++){
+      if(c[i][0]%len!==0||c[i+w-1][0]-c[i][0]!==len-60000)continue;
+      var s=sig(c,i),o=c[i][1],end=c[i+w-1][2]-o;if(!s)continue;
+      for(k=1;k<w;k++){
+        var mv=c[i+k-1][2]-o;if(!mv)continue;
+        out.push([Math.abs(mv/o)/(s*Math.sqrt(w-k)),mv*end>0?0:1]);
+      }
+    }
+    return out.sort(function(a,b){return a[0]-b[0]});
+  }
+  function load(){
+    var key=coin+"|"+win;
+    if(key!==hKey){hKey=key;H=null;sigNow=null;hAt=0;oAt=0;OPEN={};busy=false}
+    var sym=coin+"USDT",w=win,now=Date.now();
+    if(!busy&&now-hAt>(H?600000:10000)){
+      busy=true;hAt=now;var all=[];
+      var page=function(end,n){return get(sym,"&limit=1500"+(end?"&endTime="+end:"")).then(function(a){all=a.concat(all);return n>1&&a.length?page(a[0][0]-1,n-1):all})};
+      page(0,Math.ceil(DAYS*1440/1500)).then(function(a){
+        if(key!==hKey)return;busy=false;
+        H=build(a.map(function(r){return[r[0],+r[1],+r[4]]}).slice(0,-1),w);
+      }).catch(function(){if(key===hKey)busy=false});
+    }
+    if(now-rAt>5000){ // последний час и открытие текущей свечи
+      rAt=now;
+      get(sym,"&limit=62").then(function(a){
+        if(key!==hKey)return;
+        var c=a.map(function(r){return[r[0],+r[1],+r[4]]});
+        sigNow=sig(c,c.length-1);oAt=Date.now();OPEN={};c.forEach(function(x){OPEN[x[0]]=x[1]});
+      }).catch(function(){});
+    }
+  }
+  // из скольких похожих случаев свеча вернулась (берём 300 самых близких по удалению)
+  function chance(z){
+    var lo=0,hi=H.length,m,i,n=0;
+    while(lo<hi){m=(lo+hi)>>1;if(H[m][0]<z)lo=m+1;else hi=m}
+    var a=Math.max(0,Math.min(lo-150,H.length-300)),b=Math.min(H.length,a+300);
+    for(i=a;i<b;i++)n+=H[i][1];
+    return b-a>=100?Math.round(n/(b-a)*100):null;
+  }
+  function show(title,sub,cls){
+    el("retT").innerHTML=title;el("retS").innerHTML=sub||"";
+    var col=cls?"var(--"+cls+")":"var(--line)";bar.style.borderColor=col;bar.style.borderLeftColor=col;
+  }
+  setInterval(function(){
+    load();
+    if(!M||!NAV||NAV.state!=="live")return show('<span class="mut">Возврат: окно сейчас не идёт</span>');
+    var left=(M.closeMs-(Date.now()+skew))/1000;
+    if(left<=60)return show('<span class="mut">Последняя минута: не считаю</span>',"итог берётся средней ценой за эту минуту, тут моя статистика не подходит");
+    if(!H||!sigNow||Date.now()-oAt>20000)return show('<span class="mut">Возврат: собираю свечи…</span>',"нужен доступ к Binance");
+    var px,open,src,a=CH.cl;
+    var goal=null,i;
+    for(i=0;i<a.tw.length;i++)if(a.tw[i][0]>=M.openMs){if(a.tw[i][0]<M.openMs+3000)goal=a.tw[i][1];break}
+    if(a.src!=="cb"&&a.st&&a.st.ok&&a.px&&goal){px=a.px;open=goal;src="Chainlink от цены-цели"}
+    else{px=CH.bn.px;open=OPEN[M.openMs];src="Binance от открытия свечи, это не цена Polymarket"}
+    if(!px||!open)return show('<span class="mut">Возврат: жду цену</span>');
+    var d=px-open,up=d>0,r=d?chance(Math.abs(d/open)/(sigNow*Math.sqrt(left/60))):null;
+    var head=(up?"▲ +":"▼ −")+fmtP(Math.abs(d),px)+" · осталось "+Math.floor(left/60)+":"+pad(Math.floor(left%60));
+    if(r===null)return show(head,src);
+    var hot=r<=LIM,t=up?"Up":"Down",v=V[t],price="";
+    if(v.have){var w=100-r;price=" · "+t+" стоит "+v.ba+"¢"+(v.ba>=w?" (дорого: по статистике выигрывает "+w+" из 100)":"")}
+    show(head+(hot?' · <span class="'+(up?"pos":"neg")+'">вряд ли вернётся</span>':' · <span class="mut">ещё может вернуться</span>'),
+      "из 100 похожих случаев вернулись <b>"+r+"</b>"+price+"<br>"+src,hot?(up?"pos":"neg"):"");
   },250);
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
