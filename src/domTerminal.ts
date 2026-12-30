@@ -2414,19 +2414,45 @@ var THC={up:"#24c87d",dn:"#f05064"};
 })();
 // ───── «вряд ли вернётся»: насколько часто свеча возвращалась, уйдя так же далеко (только подсказка, ничего не покупает) ─────
 (function(){
-  var SP={cl:[],bn:[]},spKey="",DAYS=3,LIM=10,H=null,hKey="",hAt=0,busy=false,R=[],sigNow=null,oAt=0,OPEN={},rAt=0;
-  try{LIM=Number(localStorage.getItem("ret30"))===5?5:10}catch(e){}
+  var SP={cl:[],bn:[]},spKey="",DAYS=3,LIM=20,BELL=true,rung={},H=null,hKey="",hAt=0,busy=false,R=[],sigNow=null,oAt=0,OPEN={},rAt=0;
+  try{LIM=Math.max(1,Math.min(50,Number(localStorage.getItem("ret32"))||20));BELL=localStorage.getItem("retBell")!=="0"}catch(e){}
   var bar=document.createElement("div");bar.id="retBar";
   bar.style.cssText="flex:none;margin-bottom:6px;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--panel);font-variant-numeric:tabular-nums;line-height:1.45;flex:none;height:60px;overflow:hidden;white-space:nowrap";
-  bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><button class="btn sm" id="retLim" title="порог сигнала"></button></div><div id="retS" class="mut" style="font-size:11px;overflow:hidden;text-overflow:ellipsis"></div>';
+  bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><span class="mut" style="font-size:12px">порог</span><button class="btn sm" id="retDn">−</button><button class="btn sm" id="retLim" title="нажми, чтобы вписать своё число" style="min-width:74px"></button><button class="btn sm" id="retUp">+</button><button class="btn sm" id="retBell" title="звук сигнала"></button></div><div id="retS" class="mut" style="font-size:11px;overflow:hidden;text-overflow:ellipsis"></div>';
   var grid=el("main").querySelector(".grid"),col=document.createElement("div"),st=document.createElement("style");
   col.id="lcol";col.style.cssText="display:flex;flex-direction:column;min-width:0;min-height:0";
   grid.parentNode.insertBefore(col,grid);col.appendChild(bar);col.appendChild(grid);
   st.textContent="#lcol>.grid{flex:1 1 0;height:auto}@media (max-width:900px){body:not(.embed) #lcol>.grid{flex:none;height:85vh}}";
   document.head.appendChild(st);
   setTimeout(function(){window.dispatchEvent(new Event("resize"))},60);
-  function limTxt(){el("retLim").textContent="порог "+LIM+" из 100"}
-  el("retLim").onclick=function(){LIM=LIM===10?5:10;try{localStorage.setItem("ret30",String(LIM))}catch(e){}limTxt()};limTxt();
+  function limTxt(){el("retLim").textContent=LIM+" из 100";el("retBell").textContent=BELL?"🔔":"🔕"}
+  function setLim(n){LIM=Math.max(1,Math.min(50,Math.round(n)||LIM));try{localStorage.setItem("ret32",String(LIM))}catch(e){}rung={};limTxt()}
+  el("retDn").onclick=function(){this.blur();setLim(LIM-(LIM>5?5:1))};
+  el("retUp").onclick=function(){this.blur();setLim(LIM<5?LIM+1:LIM+5)};
+  el("retLim").onclick=function(){this.blur();var v=prompt("Свечиться, когда из 100 вернулись не больше (1-50):",LIM);if(v!==null)setLim(Number(v))};
+  // звук: вверх три ноты выше, вниз ниже
+  function chime(side){
+    if(!BELL||!SND)return;
+    try{
+      AC=AC||new (window.AudioContext||window.webkitAudioContext)();if(AC.state==="suspended")AC.resume();
+      (side==="Up"?[660,880,1320]:[880,660,440]).forEach(function(f,i){
+        var o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime+i*0.12;
+        o.type="sine";o.frequency.value=f;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.25,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);
+        o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+0.22);
+      });
+    }catch(e){}
+  }
+  el("retBell").onclick=function(){this.blur();BELL=!BELL;try{localStorage.setItem("retBell",BELL?"1":"0")}catch(e){}limTxt();if(BELL)chime("Up")};
+  var gc=document.createElement("style");
+  gc.textContent=".box.glow{position:relative;border-color:#2ee58f!important;box-shadow:0 0 0 1px #2ee58f,0 0 22px rgba(46,229,143,.45)!important}"+
+    ".box.glow::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 55px rgba(46,229,143,.28);animation:glowp 1.6s ease-in-out infinite}"+
+    "@keyframes glowp{50%{opacity:.55}}";
+  document.head.appendChild(gc);
+  function glow(side){
+    ["Up","Down"].forEach(function(t){el(t==="Up"?"cUp":"cDn").parentNode.classList.toggle("glow",t===side)});
+    if(side&&M&&!rung[M.slug+side]){rung[M.slug+side]=1;chime(side)} // один раз за окно на сторону
+  }
+  limTxt();
 
   function get(sym,extra){return fetch("https://fapi.binance.com/fapi/v1/klines?symbol="+sym+"&interval=1m"+extra).then(function(r){return r.json()}).then(function(a){if(!Array.isArray(a))throw new Error("нет свечей");return a})}
   // насколько резво ходит цена: средний ход за минуту по последним 60 минутам перед i
@@ -2475,6 +2501,7 @@ var THC={up:"#24c87d",dn:"#f05064"};
   }
   function show(title,sub,cls){
     el("retT").innerHTML=title;el("retS").innerHTML=sub||"";
+    glow(cls==="pos"?"Up":(cls==="neg"?"Down":null));
     var col=cls?"var(--"+cls+")":"var(--line)";bar.style.borderColor=col;bar.style.borderLeftColor=col;
   }
   function avgFrom(list,from,now){
