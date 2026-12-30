@@ -1661,7 +1661,7 @@ function draw(tok,dt){
   if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);c.style.height=H+"px"}
   var ctx=c.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);
   var C=palette();ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
-  var fs=Math.max(9,Math.min(12,RH-4));
+  var fs=Math.max(10,Math.min(13,RH-2));
   ctx.font=fs+"px "+FAM;ctx.textBaseline="middle";
   if(!v.have){ctx.fillStyle=C.mut;ctx.textAlign="left";ctx.fillText("нет данных стакана",10,20);return}
 
@@ -1691,8 +1691,8 @@ function draw(tok,dt){
   for(q=qHi;q>=qLo;q--){
     y=H/2-(q-v.cen)*RH;top=y-RH/2;
     ctx.fillStyle=q===v.ba?C.askBest:(q===v.bb?C.bidBest:(q>v.ba?C.askBand:(q<v.bb?C.bidBand:C.spr)));
-    ctx.fillRect(vx0,top,W-vx0,RH);
-    ctx.fillStyle=(q%10===0)?C.grid2:C.grid;ctx.fillRect(0,top+RH-1,W,1);
+    ctx.fillRect(vx0,top,ox-vx0,RH);
+    ctx.fillStyle=(q%10===0)?C.grid2:C.grid;ctx.fillRect(q%10===0?0:vx0,top+RH-1,q%10===0?W:ox-vx0,1);
   }
   // бегущая вертикальная сетка: по ней видно скорость ленты
   var gs=150,goff=P%gs;
@@ -1728,11 +1728,11 @@ function draw(tok,dt){
     // объём уровня: оранжевая полоска слева, плотность — ярче, крупная — фиолетовая
     var da=v.dask[q],db=v.dbid[q],ta=v.ask[q]||0,tb=v.bid[q]||0,dd=Math.max(da,db),ts=ta>0?ta:tb,trr=tierOf(v,ts);
     if(dd>0.5){
-      var bwv=Math.max(2,dd/v.maxS*vw);
+      var bwv=Math.max(2,Math.pow(Math.min(1,dd/v.maxS),2)*vw*0.85);
       ctx.fillStyle=trr===2?C.bar2:(trr===1?C.bar1:C.bar);ctx.fillRect(vx0,top+1,bwv,RH-2);
       if(trr>=1){ctx.fillStyle="rgba(255,255,255,.22)";ctx.fillRect(vx0,top+1,bwv,2)}
     }
-    if(ts>0){ctx.fillStyle=ztx||C.sizeT;ctx.font=(trr>=1?"bold ":"")+fs+"px "+FAM;ctx.textAlign="left";ctx.fillText(k(ts),vx0+4,y);ctx.font=fs+"px "+FAM}
+    if(ts>0){ctx.fillStyle=ztx||C.sizeT;ctx.font=(trr>=1?"bold ":"")+fs+"px "+FAM;ctx.textAlign="left";ctx.fillText(Math.round(ts).toLocaleString("ru-RU"),vx0+3,y);ctx.font=fs+"px "+FAM}
     // цена
     var isA=q===v.ba,isB=q===v.bb,lt=LT[tok],isL=lt&&lt.q===q;
     if(isL){ctx.fillStyle=C.ltBg;ctx.fillRect(prx+1,top,PRW-1,RH-1)}
@@ -1803,19 +1803,19 @@ function draw(tok,dt){
   ctx.save();ctx.setLineDash([2,3]);ctx.strokeStyle="rgba("+C.lab+",.4)";ctx.lineWidth=1;ctx.beginPath();
   var st=false,ly=0;
   for(i=0;i<L.length;i++){b=L[i];bx=bubW-(P-b.p0);if(bx<-30)continue;by=H/2-(b.q-v.cen)*RH;if(!st){ctx.moveTo(bx,by);st=true}else ctx.lineTo(bx,by);ly=by}
-  if(st){ctx.lineTo(bubW,ly);ctx.stroke()}
+  
   ctx.restore();
   for(i=0;i<L.length;i++){
     b=L[i];bx=bubW-(P-b.p0);if(bx<-30)continue;
     by=H/2-(b.q-v.cen)*RH;if(by<-40||by>H+40)continue;
-    var rt=Math.min(RH*1.7*bscale,4+Math.sqrt(b.sz)*0.95*bscale);
+    var rt=Math.min(RH*1.6*bscale,Math.max(4,Math.sqrt(b.sz)*1.4*bscale-8));
     b.r+=(rt-b.r)*(1-Math.exp(-dt/70));
-    var al=0.4+0.6*Math.max(0,Math.min(1,bx/bubW)),col=b.side==="BUY"?C.buy:C.sell,fresh=nowMs-b.u<260;
+    var al=1,col=b.side==="BUY"?C.buy:C.sell,fresh=nowMs-b.u<260;
     ctx.beginPath();
-    if(fresh)rrect(ctx,bx-b.r,by-b.r,2*b.r,2*b.r,3);else ctx.arc(bx,by,b.r,0,6.2832);
+    ctx.arc(bx,by,b.r,0,6.2832);
     ctx.fillStyle="rgba("+col+","+(0.8*al)+")";ctx.fill();
     ctx.lineWidth=1.2;ctx.strokeStyle=C.bst?(b.side==="BUY"?C.bst[0]:C.bst[1]):"rgba(255,255,255,"+(0.55*al)+")";ctx.stroke();
-    if(b.r>=8){ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle=C.btx?(b.side==="BUY"?C.btx[0]:C.btx[1]):"rgba(255,255,255,"+al+")";ctx.textAlign="center";ctx.fillText(k(b.sz),bx,by+0.5);ctx.font=fs+"px "+FAM}
+    if(b.r>=11){ctx.font="bold "+fs+"px "+FAM;ctx.fillStyle=C.btx?(b.side==="BUY"?C.btx[0]:C.btx[1]):"rgba(255,255,255,"+al+")";ctx.textAlign="center";ctx.fillText(k(b.sz),bx,by+0.5);ctx.font=fs+"px "+FAM}
   }
 
   // панель слева сверху: продано / куплено за окно, дельта, время до конца
@@ -1823,12 +1823,11 @@ function draw(tok,dt){
   for(qq in pr){buyT+=pr[qq][0];sellT+=pr[qq][1]}
   var mxv=Math.max(buyT,sellT,1),pw=Math.min(140,bubW-30),tt2=buyT+sellT;
   ctx.font="bold "+fs+"px "+FAM;ctx.textAlign="left";
-  ctx.fillStyle="rgba("+C.sell+",.9)";ctx.fillRect(8,8,Math.max(4,sellT/mxv*pw),14);
-  ctx.fillStyle="rgba("+C.buy+",.9)";ctx.fillRect(8,26,Math.max(4,buyT/mxv*pw),14);
-  ctx.fillStyle=C.tx;ctx.fillText("прод "+k(sellT),12,15);ctx.fillText("куп "+k(buyT),12,33);
-  var dl=tt2>0?(buyT-sellT)/tt2*100:0;
-  ctx.fillStyle=dl>=0?"rgb("+C.buy+")":"rgb("+C.sell+")";ctx.fillText("Δ "+(dl>=0?"+":"")+dl.toFixed(1)+"%",8,52);
-  if(M){var lf=Math.max(0,Math.round((M.closeMs-(nowMs+skew))/1000));ctx.fillStyle=C.tx;ctx.fillText(Math.floor(lf/60)+":"+pad(lf%60),8,68)}
+  var dl=tt2>0?(buyT-sellT)/tt2*100:0,hx=vx0-6;
+    ctx.font="bold 15px "+FAM;ctx.textAlign="right";
+    ctx.fillStyle=dl>=0?"#1d8a1d":"#c4122f";ctx.fillText((dl>=0?"":"-")+Math.abs(dl).toFixed(2).replace(".",",")+"%",hx,12);
+    ctx.fillStyle="#111";ctx.fillText(k(tt2),hx,31);
+    if(M){var lf=Math.max(0,Math.round((M.closeMs-(nowMs+skew))/1000));ctx.fillText(Math.floor(lf/60)+":"+pad(lf%60),hx,50)}
   ctx.font=fs+"px "+FAM;
   // метки тейка/стопа слева от лесенки: [сколько будет] [*TP*/*SL*] — поверх пузырей
   if(v._pl&&v._pl.length){
@@ -2091,7 +2090,7 @@ function drawChart(kind,dt){
   if(ch.hx!=null&&ch.hx>=0&&ch.hx<plotW&&ch.hy!=null){
     var tt=lastT-((plotW-3*slot+ch.xo-ch.hx)/slot)*CTF,bk=Math.floor(tt/CTF)*CTF,kc=null;
     for(i=0;i<m;i++)if(vis[i].t===bk){kc=vis[i];break}
-    ctx.fillStyle="rgba(255,255,255,.25)";ctx.fillRect(ch.hx,TP,1,plotH);ctx.fillRect(0,ch.hy,plotW,1);
+    ctx.fillStyle="rgba(0,0,0,.35)";ctx.fillRect(ch.hx,TP,1,plotH);ctx.fillRect(0,ch.hy,plotW,1);
     var hp=y1-(ch.hy-TP)/plotH*(y1-y0);ctx.fillStyle="#3a4756";ctx.fillRect(plotW,ch.hy-8,AX,16);ctx.fillStyle="#fff";ctx.textAlign="left";ctx.fillText(fmtP(hp,hi),plotW+4,ch.hy);
     if(kc){var dd=new Date(kc.t);ctx.fillStyle=C.tx;ctx.fillText(pad(dd.getHours())+":"+pad(dd.getMinutes())+"  O "+fmtP(kc.o,hi)+"  H "+fmtP(kc.h,hi)+"  L "+fmtP(kc.l,hi)+"  C "+fmtP(kc.c,hi),8,ly+16)}
   }
@@ -2378,11 +2377,11 @@ var THC={up:"#24c87d",dn:"#f05064"};
     B+"#bar{position:relative;height:66px;overflow:visible}"+B+"#tmr{font-size:30px;line-height:1.05}"+
     "#winBar{position:absolute;left:14px;right:14px;bottom:4px;height:4px;border-radius:4px;background:var(--line);overflow:hidden}"+
     "#winBar i{display:block;height:100%;width:0;background:var(--acc);transition:width .25s linear}#winBar.hot i{background:var(--neg)}"+
-    B+".foot{height:158px;padding:6px 8px}"+B+".foot .frow{margin:3px 0}"+
-    B+".foot .chp{padding:5px 4px;font-size:13px;flex:1 1 0;text-align:center;white-space:nowrap}"+B+".foot input{font-size:13px;padding:4px 6px;width:52px;flex:none}"+
+    B+".foot{height:auto;padding:3px 8px}"+B+".foot .frow{margin:2px 0}"+
+    B+".foot .chp{padding:2px 4px;font-size:12px;flex:1 1 0;text-align:center;white-space:nowrap}"+B+".foot input{font-size:12px;padding:1px 6px;width:52px;flex:none}"+
     B+".foot .frow:first-child{flex-wrap:nowrap;gap:4px}"+B+".foot .frow:first-child>div,"+B+".foot .frow:first-child>span:not(.chp):not(.mut){display:contents}"+B+".foot .frow:first-child .mut{display:none}"+
-    B+"#posUp,"+B+"#posDown{height:50px}"+
-    B+".foot .frow:last-child .btn{padding:7px 16px;font-size:13px;font-weight:600}"+B+"#exitUp,"+B+"#exitDown{border-color:var(--acc);min-width:130px}"+
+    B+"#posUp,"+B+"#posDown{height:16px;min-height:0;overflow:hidden}.pl{font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"+
+    B+".foot .frow:last-child .btn{padding:3px 14px;font-size:12px;font-weight:600}"+B+"#exitUp,"+B+"#exitDown{border-color:var(--acc);min-width:130px}"+
     ".pc{display:flex;align-items:center;justify-content:space-between;gap:10px;height:48px;padding:0 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--bg)}"+
     ".pc.g{border-left-color:var(--pos)}.pc.r{border-left-color:var(--neg)}"+
     ".pc div{overflow:hidden;text-overflow:ellipsis;min-width:0}.pc b.big{font-size:22px;flex:none}.pc span{display:block;font-size:11px}";
@@ -2401,11 +2400,10 @@ var THC={up:"#24c87d",dn:"#f05064"};
       var box=el("pos"+t),p=S.pos[t],v=V[t],rl=S.rl[t],i,no=0,hide=box.innerHTML.indexOf("•••")>=0;
       for(i=0;i<S.orders.length;i++)if(S.orders[i].tok===t)no++;
       var m=function(x){return hide?"•••":money(x)},lim=no?" · лимиток "+no:"",h;
-      if(!p.n)h='<div class="pc"><div>Позиции нет<span class="mut">реал '+m(rl)+lim+'</span></div></div>';
+      if(!p.n)h='<div class="pl"><span class="mut">нет позиции · реал '+m(rl)+lim+'</span></div>';
       else{
         var mk=v.have?(p.n>0?v.bb:v.ba):p.avg,un=p.n*(mk-p.avg)/100;
-        h='<div class="pc '+(un>=0?"g":"r")+'"><div><b>'+(p.n>0?"+":"")+Math.round(p.n)+' шт</b> по '+p.avg.toFixed(1)+'¢'+(p.rlp?' · ТВХ '+beOf(p).toFixed(1)+'¢':"")+
-          '<span class="mut">реал '+m(rl)+' · итого '+m(un+rl)+lim+'</span></div><b class="big '+(un>=0?"pos":"neg")+'" title="нереализованный">'+m(un)+'</b></div>';
+        h='<div class="pl"><b>'+(p.n>0?"+":"")+Math.round(p.n)+' шт</b> по '+p.avg.toFixed(1)+'¢ <b class="'+(un>=0?"pos":"neg")+'">'+m(un)+'</b> <span class="mut">'+(p.rlp?'ТВХ '+beOf(p).toFixed(1)+'¢ · ':"")+'реал '+m(rl)+' · итого '+m(un+rl)+lim+'</span></div>';
       }
       box.innerHTML=h;
     });
@@ -2419,6 +2417,7 @@ var THC={up:"#24c87d",dn:"#f05064"};
   var bar=document.createElement("div");bar.id="retBar";
   bar.style.cssText="flex:none;margin-bottom:6px;padding:7px 12px;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;background:var(--panel);font-variant-numeric:tabular-nums;line-height:1.45;flex:none;height:60px;overflow:hidden;white-space:nowrap";
   bar.innerHTML='<div style="display:flex;gap:8px;align-items:center"><b id="retT" style="flex:1;font-size:15px"></b><span class="mut" style="font-size:12px">порог</span><button class="btn sm" id="retDn">−</button><button class="btn sm" id="retLim" title="нажми, чтобы вписать своё число" style="min-width:74px"></button><button class="btn sm" id="retUp">+</button><button class="btn sm" id="retBell" title="звук сигнала"></button></div><div id="retS" class="mut" style="font-size:11px;overflow:hidden;text-overflow:ellipsis"></div>';
+  bar.style.display="none"; // плашку не показываем, только подсветка стакана
   var grid=el("main").querySelector(".grid"),col=document.createElement("div"),st=document.createElement("style");
   col.id="lcol";col.style.cssText="display:flex;flex-direction:column;min-width:0;min-height:0";
   grid.parentNode.insertBefore(col,grid);col.appendChild(bar);col.appendChild(grid);
@@ -2450,7 +2449,6 @@ var THC={up:"#24c87d",dn:"#f05064"};
   document.head.appendChild(gc);
   function glow(side){
     ["Up","Down"].forEach(function(t){el(t==="Up"?"cUp":"cDn").parentNode.classList.toggle("glow",t===side)});
-    if(side&&M&&!rung[M.slug+side]){rung[M.slug+side]=1;chime(side)} // один раз за окно на сторону
   }
   limTxt();
 
@@ -2548,6 +2546,66 @@ var THC={up:"#24c87d",dn:"#f05064"};
       "вернулись <b>"+r+"</b> из 100"+price+note+" · "+src,hot?(up?"pos":"neg"):"");
   },250);
 })();
+// ───── лимит сделок: не больше N покупок (Up + Down вместе) за одно окно. Продажи и выход не считаются ─────
+(function(){
+  var MAX=0,inside=false;
+  function read(){try{MAX=Math.max(0,Number(localStorage.getItem("tmax1"))||0)}catch(e){}}
+  read();
+  var mem={};
+  function key(){return M?(REAL?"r":"p")+"|"+win+"|"+M.closeMs:""}
+  function all(){try{mem=JSON.parse(localStorage.getItem("tused1")||"{}")}catch(e){}return mem}
+  function used(){return all()[key()]||0}
+  function add(k,d){
+    if(!k)return;var u=all();u[k]=Math.max(0,(u[k]||0)+d);
+    Object.keys(u).forEach(function(x){if(Number(x.split("|")[2])<Date.now()-3600000)delete u[x]});
+    try{localStorage.setItem("tused1",JSON.stringify(u))}catch(e){}
+  }
+  function full(){
+    if(!MAX||!M||used()<MAX)return false;
+    toast("⛔ Лимит: "+MAX+" сделок за это окно уже использован");beep("err");return true;
+  }
+  var oM=mktOrder;mktOrder=function(t,side,n){
+    if(side!=="BUY"||inside)return oM(t,side,n);
+    if(full())return 0;var k=key(),r=oM(t,side,n);if(r)add(k,1);return r;
+  };
+  var oU=buyUsd;buyUsd=function(t,usd){
+    if((REAL&&usdBusy[t])||!V[t].have||!M||full())return;
+    add(key(),1);inside=true;try{oU(t,usd)}finally{inside=false}
+  };
+  var oL=placeLimit;placeLimit=function(t,side,q,n){
+    if(side==="BUY"){if(full())return;add(key(),1)}
+    oL(t,side,q,n);
+  };
+  var oC=chaseBuy;chaseBuy=function(t,n){if(full())return;add(key(),1);oC(t,n)};
+  var oP=setPend;setPend=function(t,q){
+    var S=PSP(),list=(REAL?LIVE.pend:(S&&S.pend))||[];
+    if(list.some(function(o){return o.tok===t&&o.q===q})){add(key(),-1);oP(t,q);return} // снятие отложки возвращает сделку
+    if(full())return;add(key(),1);oP(t,q);
+  };
+  // сработавшая отложка уже посчитана при постановке
+  var oPP=paperPend;paperPend=function(){inside=true;try{oPP()}finally{inside=false}};
+  // биржа отказала — сделка не тратится
+  var oR=rpost;rpost=function(url,body,cb){
+    var buy=(url==="/api/order"&&body.side==="BUY"&&!body.exit&&!body.topup)||url==="/api/pend",k=key();
+    return oR(url,body,function(r){if(buy&&!r.ok)add(k,-1);if(cb)cb(r)});
+  };
+  var sel=document.createElement("select"),info=document.createElement("b");
+  sel.title="сколько покупок можно сделать за одно окно";
+  sel.style.cssText="background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit";
+  [0,1,2,3,4,5,10,-1].forEach(function(n){var o=document.createElement("option");o.value=n;o.textContent=n>0?"лимит: "+n:(n?"своё число…":"лимит выкл");sel.appendChild(o)});
+  function show(){
+    if(!Array.prototype.some.call(sel.options,function(o){return Number(o.value)===MAX})){var o=document.createElement("option");o.value=MAX;o.textContent="лимит: "+MAX;sel.insertBefore(o,sel.lastChild)}
+    sel.value=String(MAX);
+  }
+  sel.onchange=function(){
+    var n=Number(sel.value);sel.blur();
+    if(n<0){var v=prompt("Сколько покупок можно за одно окно:",MAX||2);n=v===null?MAX:Math.max(0,Math.round(Number(v))||0)}
+    MAX=n;try{localStorage.setItem("tmax1",String(n))}catch(e){}show();
+  };
+  el("acts").insertBefore(info,el("acts").firstChild);el("acts").insertBefore(sel,info);show();
+  window.addEventListener("storage",function(e){if(e.key==="tmax1"){read();show()}});
+  setInterval(function(){var u=MAX&&M?used():0;info.textContent=MAX&&M?u+"/"+MAX:"";info.className=MAX&&u>=MAX?"neg":""},200);
+})();
 // ───── замок на покупки: пока до конца окна больше выбранного, купить нельзя. Выход и снятие заявок работают всегда ─────
 (function(){
   var LOCK=0,wasLocked={};
@@ -2596,6 +2654,25 @@ var THC={up:"#24c87d",dn:"#f05064"};
     if(l)wasLocked[key]=1;
     else if(LOCK&&wasLocked[key]&&M&&M.closeMs>Date.now()+skew){delete wasLocked[key];toast("🔓 Можно торговать");beep("in")}
   },200);
+})();
+// ───── вид «классический стакан»: белый стакан, розовые аски, зелёные биды, тёмные окна ─────
+(function(){
+  var st=document.createElement("style");st.textContent=":root,:root.light{--bg:#19191b!important;--panel:#28282b!important;--line:#47474c!important;--tx:#e8e8e8!important;--mut:#9a9aa0!important;--acc:#1a8fe0!important}body,button,select,input{font-family:Tahoma,Segoe UI,Arial,sans-serif!important}*{border-radius:0!important}.btn,.chp,.box,.pl{box-shadow:none}body:not(.embed) .box{border:1px solid #47474c;background:#fff}body:not(.embed) .box h3{background:#28282b;color:#e8e8e8;border-bottom:2px solid #1a8fe0;margin:0;padding:4px 8px;font-size:12px}body:not(.embed) .btn,body:not(.embed) select{background:transparent!important;border:1px solid transparent!important;padding:3px 8px!important;font-size:12px}body:not(.embed) .btn:hover,body:not(.embed) select:hover{background:#3c3c41!important}body:not(.embed) .btn.on{background:#3c3c41!important;border-bottom:2px solid #1a8fe0!important;color:#fff}body:not(.embed) select option{background:#28282b}body:not(.embed) .foot{position:relative;overflow:visible;background:#28282b}body:not(.embed) .foot .frow:first-child{position:absolute;bottom:100%;left:4px;margin:0 0 3px;display:flex;flex-direction:column;align-items:stretch;gap:2px;width:66px;z-index:4}body:not(.embed) .foot .chp{flex:none;background:#fff;color:#111;border:1px solid #b9b9b9;text-align:left;padding:0 4px;font-size:12px;line-height:15px}body:not(.embed) .foot .chp.on{background:#c4c4c4;color:#000}body:not(.embed) .foot input{width:100%;box-sizing:border-box;background:#fff;color:#111;border:1px solid #b9b9b9}body:not(.embed) .foot .frow:first-child .mut{display:none}";document.head.appendChild(st);
+  FAM="Tahoma,Segoe UI,Arial,sans-serif";RH=Math.min(RH,14);showProf=false;if(!EMB){VOLW=104;PRW=62;OW=54}
+  rrect=function(ctx,x,y,w,h){ctx.rect(x,y,w,h)};
+  var base=palette,o=null,from=null;
+  palette=function(){
+    var C=base();THC.up="#1c86d1";THC.dn="#b30f1e";
+    if(C===from)return o;
+    from=C;o={};for(var n in C)o[n]=C[n];
+    var v={bg:"#ffffff",grid:"rgba(0,0,0,.09)",grid2:"rgba(0,0,0,.32)",tx:"#111111",mut:"#444444",sizeT:"#111111",priceT:"#111111",
+      askBand:"#fbdede",askBest:"#f7a8bd",bidBand:"#9dfb98",bidBest:"#8fbc8f",spr:"#ffffff",buy:"76,175,80",sell:"236,78,96",
+      bar:"#f7a600",bar1:"#f29100",bar2:"#b53df0",lab:"20,20,20",ltBg:"#9a9a9a",ltTx:"#000000",hov:"rgba(0,0,0,.08)",zt:["#111111","#062b06"],bst:["#2f7d32","#c4213f"],btx:["#002800","#3d0000"]};
+    for(var m in v)o[m]=v[m];o.sp="rgba(0,0,0,0)";
+    o.pbuy="rgba("+o.buy+",.6)";o.psell="rgba("+o.sell+",.6)";
+    return o;
+  };
+  applyPal();setTimeout(function(){window.dispatchEvent(new Event("resize"))},80);
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
