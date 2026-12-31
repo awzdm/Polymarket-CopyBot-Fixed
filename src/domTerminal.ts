@@ -2826,14 +2826,25 @@ var THC={up:"#24c87d",dn:"#f05064"};
 (function(){
   var ON=false,MODE=null,sig="";try{ON=localStorage.getItem("pnl1")==="1"}catch(e){}
   var box=el("charts"),p=document.createElement("div");p.id="cbP";p.className="box";p.style.cssText="flex:1 1 0;display:none;flex-direction:column;min-height:0;background:#262626";
-  p.innerHTML='<h3><span id="pnT">Статистика</span><span><button class="btn sm" id="pnR">реал</button> <button class="btn sm" id="pnP">бумага</button> <select id="pnD" style="display:none;background:#262626;color:#fff;border:1px solid #555"><option value="0">всё время</option><option value="1">сегодня</option><option value="7">7 дней</option></select> <button class="btn sm" id="pnA">разбор</button> <button class="btn sm" id="pnX">графики</button></span></h3><canvas id="cPn"></canvas><div id="pnL" style="height:150px;flex:none;overflow:auto;border-top:1px solid #111;color:#e6e6e6;font:11px Verdana,sans-serif"></div>';
+  p.innerHTML='<h3><span id="pnT">Статистика</span><span><button class="btn sm" id="pnR">реал</button> <button class="btn sm" id="pnP">бумага</button> <select id="pnD" style="display:none;background:#262626;color:#fff;border:1px solid #555"><option value="0">всё время</option><option value="1">сегодня</option><option value="7">7 дней</option></select> <button class="btn sm" id="pnA">разбор</button> <button class="btn sm" id="pnE">экспорт</button> <button class="btn sm" id="pnX">графики</button></span></h3><canvas id="cPn"></canvas><div id="pnL" style="height:150px;flex:none;overflow:auto;border-top:1px solid #111;color:#e6e6e6;font:11px Verdana,sans-serif"></div>';
   box.appendChild(p);
   var st=document.createElement("style");
   st.textContent="#charts.pnl>*{display:none!important}#charts.pnl>#cbP{display:flex!important}body.hidepnl #cPn,body.hidepnl #pnL,body.hidepnl #pnT{filter:blur(9px)}#pnL table{width:100%;border-collapse:collapse;white-space:nowrap}#pnL th,#pnL td{padding:3px 6px;border:1px solid #3a3a3a;text-align:right;font-weight:400}#pnL th{position:sticky;top:0;background:#2b2b2b}";
   document.head.appendChild(st);
   function set(v){ON=v;sig="";try{localStorage.setItem("pnl1",v?"1":"0")}catch(e){}box.classList.toggle("pnl",v);draw();setTimeout(function(){window.dispatchEvent(new Event("resize"))},30)}
   [el("rsCl"),el("tkOff")].forEach(function(n){var b=document.createElement("button");b.className="btn sm";b.textContent="профит";b.onclick=function(){set(true)};n.parentNode.appendChild(b)});
-  el("pnX").onclick=function(){set(false)};var SEL="";el("pnL").onclick=function(e){var r=e.target.closest("tr[data-k]");if(!r||!AN)return;SEL=r.getAttribute("data-k");sig="";draw();this.scrollTop=0};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("cPn").style.display=AN?"none":"";el("pnL").style.cssText+=AN?";flex:1 1 0;height:0":";flex:none;height:150px";el("pnD").style.display=AN?"":"none";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
+  el("pnX").onclick=function(){set(false)};
+  el("pnE").onclick=function(){
+    var b=this;if(b.disabled)return;b.disabled=true;b.textContent="качаю…";
+    var done=function(j){
+      j.paper=PAPER.log;j.exportedAt=new Date().toISOString();j.tzOffsetMin=new Date().getTimezoneOffset();
+      var u=URL.createObjectURL(new Blob([JSON.stringify(j)],{type:"application/json"})),l=document.createElement("a");
+      l.href=u;l.download="stats_"+j.exportedAt.slice(0,16).replace(/[:T]/g,"-")+".json";document.body.appendChild(l);l.click();l.remove();setTimeout(function(){URL.revokeObjectURL(u)},5000);
+      b.disabled=false;b.textContent="экспорт";
+      toast(j.error?"Скачано, но реал неполный: "+j.error:"Скачано: реал "+(j.activity||[]).length+" записей, бумага "+j.paper.length);
+    };
+    fetch("/api/export?t="+encodeURIComponent(tk),{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(done).catch(function(){done({error:"сервер не ответил",closes:RH1,activity:[]})});
+  };var SEL="";el("pnL").onclick=function(e){var r=e.target.closest("tr[data-k]");if(!r||!AN)return;SEL=r.getAttribute("data-k");sig="";draw();this.scrollTop=0};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("cPn").style.display=AN?"none":"";el("pnL").style.cssText+=AN?";flex:1 1 0;height:0":";flex:none;height:150px";el("pnD").style.display=AN?"":"none";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
   function rows(real){
     if(real){var from=0;try{from=Number(localStorage.getItem("ststart1"))||0}catch(e){}return (RH1||[]).filter(function(x){return x.t>=from})}
     return PAPER.log.filter(function(x){return x.real}).slice().reverse().map(function(x){
@@ -3008,6 +3019,29 @@ function replay(rows: any[], done: Map<string, number>) {
   for (const [id, h] of held) { const r = done.get(id); if (r !== undefined) { add(id, h.t, r * h.n - h.cost); Object.assign(hist[hist.length - 1], { o: h.cost / h.n * 100, l: (h as any).left, s: (h as any).side, m: (h as any).coin, n: h.n, e: 1 }); held.delete(id); } } // сгоревшие/невыкупленные
   hist.sort((a, b) => a.t - b.t);
   return { hist, held, rl };
+}
+/** Вся история кошелька постранично (для экспорта). Адрес кошелька в файл не попадает. */
+async function exportAll(): Promise<any> {
+  const activity: any[] = [];
+  let error = "", cursor = "";
+  if (MOCK || !FUNDER_ADDR) return { error: "реальный кошелёк не подключён", closes: [], open: [], activity };
+  try {
+    for (let page = 0, retry = 0; page < 200; page++) {
+      const r = await fetch(DATA_V2 + "/activity?user=" + FUNDER_ADDR + "&type=TRADE,REDEEM&limit=1000&start=1" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { signal: AbortSignal.timeout(15000) });
+      if (r.status === 429 && retry++ < 5) { await new Promise((ok) => setTimeout(ok, 1000 * (Number(r.headers.get("retry-after")) || 2))); page--; continue; }
+      if (!r.ok) { error = "Polymarket http " + r.status; break; }
+      const body: any = await r.json();
+      for (const a of body.data ?? []) activity.push({ type: a.type, side: a.side, size: a.size, usdcSize: a.usdc_size, price: a.price, asset: a.token_id ?? "", conditionId: a.condition_id, outcome: a.outcome, outcomeIndex: a.outcome_index, eventSlug: a.event_slug, slug: a.slug, timestamp: a.timestamp });
+      cursor = body.pagination?.next_cursor ?? "";
+      if (!cursor) break;
+    }
+    if (cursor && !error) error = "история слишком длинная, скачана не вся";
+  } catch (e: any) { error = String(e?.message ?? e); }
+  // пересчёт идёт от старых записей к новым
+  const x = replay([...activity].sort((a, b) => Number(a.timestamp) - Number(b.timestamp) || (a.side === "BUY" ? -1 : 1)), resolved);
+  // open — куплено и не продано/не выкуплено: тут же прячутся сгоревшие проигрыши
+  const open = [...x.held].map(([asset, h]: [string, any]) => ({ asset, shares: h.n, cost: h.cost, boughtAt: h.t, side: h.side, coin: h.coin, left: h.left }));
+  return { error, closes: x.hist, open, activity };
 }
 let actBusy = false;
 async function syncActivity(): Promise<void> {
@@ -3774,6 +3808,7 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/hist") { jsonOut(res, lHist); return; }
+    if (url.pathname === "/api/export") { void exportAll().then((j) => jsonOut(res, j)); return; }
     if (url.pathname === "/api/livestream") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
       const key = url.searchParams.get("key") ?? "BTC|5", slug = url.searchParams.get("slug") ?? "";
