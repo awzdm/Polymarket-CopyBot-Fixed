@@ -2815,7 +2815,7 @@ var THC={up:"#24c87d",dn:"#f05064"};
     var a=CH.bn.c.slice(-13,-1);if(!a.length){wk.textContent="";return}
     var su=0,sd=0,mu=0,md=0;a.forEach(function(z){var u=z.h-Math.max(z.o,z.c),d=Math.min(z.o,z.c)-z.l;su+=u;sd+=d;mu=Math.max(mu,u);md=Math.max(md,d)});
     var pr=a[a.length-1].c,f=function(v){return"<b>"+(v/pr*100).toFixed(3).replace(".",",")+"%</b>"};
-    wk.innerHTML="<b>Средний фитиль за час</b><br>вверх "+f(su/a.length)+", вниз "+f(sd/a.length);
+    wk.innerHTML="<b>Фитили за час</b><br>средний: вверх "+f(su/a.length)+", вниз "+f(sd/a.length)+"<br>максимальный: вверх "+f(mu)+", вниз "+f(md);
   },1000);
   var was=coin;setInterval(function(){if(coin!==was){was=coin;rulers.forEach(function(f){f()})}},200);
 })();
