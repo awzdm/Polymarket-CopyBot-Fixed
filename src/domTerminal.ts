@@ -2809,6 +2809,14 @@ var THC={up:"#24c87d",dn:"#f05064"};
       tag.textContent=v===null?"":"свеча 5м "+pctTxt(v);tag.style.color=v>=0?"#138a1e":"#c00000";
     },200);
   });
+  var wk=document.createElement("div");wk.id="wick";wk.style.cssText="position:absolute;right:80px;top:52px;z-index:3;pointer-events:none;text-align:right;font:14px Verdana,sans-serif;color:#000;background:rgba(255,255,255,.85);padding:2px 4px";
+  el("cBn").parentNode.appendChild(wk);
+  setInterval(function(){
+    var a=CH.bn.c.slice(-13,-1);if(!a.length){wk.textContent="";return}
+    var su=0,sd=0,mu=0,md=0;a.forEach(function(z){var u=z.h-Math.max(z.o,z.c),d=Math.min(z.o,z.c)-z.l;su+=u;sd+=d;mu=Math.max(mu,u);md=Math.max(md,d)});
+    var pr=a[a.length-1].c,f=function(v){return"<b>"+(v/pr*100).toFixed(3).replace(".",",")+"%</b>"};
+    wk.innerHTML="<b>Средний фитиль за час</b><br>вверх "+f(su/a.length)+", вниз "+f(sd/a.length);
+  },1000);
   var was=coin;setInterval(function(){if(coin!==was){was=coin;rulers.forEach(function(f){f()})}},200);
 })();
 // ───── кумулятивный профит: кнопка «профит» открывает, «графики» возвращает ─────
