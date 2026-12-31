@@ -2826,28 +2826,28 @@ var THC={up:"#24c87d",dn:"#f05064"};
 (function(){
   var ON=false,MODE=null,sig="";try{ON=localStorage.getItem("pnl1")==="1"}catch(e){}
   var box=el("charts"),p=document.createElement("div");p.id="cbP";p.className="box";p.style.cssText="flex:1 1 0;display:none;flex-direction:column;min-height:0;background:#262626";
-  p.innerHTML='<h3><span id="pnT">Статистика</span><span><button class="btn sm" id="pnR">реал</button> <button class="btn sm" id="pnP">бумага</button> <button class="btn sm" id="pnA">разбор</button> <button class="btn sm" id="pnX">графики</button></span></h3><canvas id="cPn"></canvas><div id="pnL" style="height:150px;flex:none;overflow:auto;border-top:1px solid #111;color:#e6e6e6;font:11px Verdana,sans-serif"></div>';
+  p.innerHTML='<h3><span id="pnT">Статистика</span><span><button class="btn sm" id="pnR">реал</button> <button class="btn sm" id="pnP">бумага</button> <select id="pnD" style="display:none;background:#262626;color:#fff;border:1px solid #555"><option value="0">всё время</option><option value="1">сегодня</option><option value="7">7 дней</option></select> <button class="btn sm" id="pnA">разбор</button> <button class="btn sm" id="pnX">графики</button></span></h3><canvas id="cPn"></canvas><div id="pnL" style="height:150px;flex:none;overflow:auto;border-top:1px solid #111;color:#e6e6e6;font:11px Verdana,sans-serif"></div>';
   box.appendChild(p);
   var st=document.createElement("style");
   st.textContent="#charts.pnl>*{display:none!important}#charts.pnl>#cbP{display:flex!important}body.hidepnl #cPn,body.hidepnl #pnL,body.hidepnl #pnT{filter:blur(9px)}#pnL table{width:100%;border-collapse:collapse;white-space:nowrap}#pnL th,#pnL td{padding:3px 6px;border:1px solid #3a3a3a;text-align:right;font-weight:400}#pnL th{position:sticky;top:0;background:#2b2b2b}";
   document.head.appendChild(st);
   function set(v){ON=v;sig="";try{localStorage.setItem("pnl1",v?"1":"0")}catch(e){}box.classList.toggle("pnl",v);draw();setTimeout(function(){window.dispatchEvent(new Event("resize"))},30)}
   [el("rsCl"),el("tkOff")].forEach(function(n){var b=document.createElement("button");b.className="btn sm";b.textContent="профит";b.onclick=function(){set(true)};n.parentNode.appendChild(b)});
-  el("pnX").onclick=function(){set(false)};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("pnL").style.height=AN?"330px":"150px";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
+  el("pnX").onclick=function(){set(false)};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("cPn").style.display=AN?"none":"";el("pnL").style.cssText+=AN?";flex:1 1 0;height:0":";flex:none;height:150px";el("pnD").style.display=AN?"":"none";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
   function rows(real){
     if(real){var from=0;try{from=Number(localStorage.getItem("ststart1"))||0}catch(e){}return (RH1||[]).filter(function(x){return x.t>=from})}
     return PAPER.log.filter(function(x){return x.real}).slice().reverse().map(function(x){
       var long=x.side==="SELL";
-      return{l:x.l,t:x.t,real:x.real,m:x.co||"",s:x.tok,n:x.sz,c:x.px,o:long?x.px-x.real*100/x.sz:x.px+x.real*100/x.sz}});
+      return{e:x.kind==="расчёт"?1:0,l:x.l,t:x.t,real:x.real,m:x.co||"",s:x.tok,n:x.sz,c:x.px,o:long?x.px-x.real*100/x.sz:x.px+x.real*100/x.sz}});
   }
   function draw(){
     if(!ON)return;
-    var real=MODE===null?REAL:MODE,a=rows(real),cv=el("cPn"),W=cv.clientWidth,H=cv.clientHeight,d=window.devicePixelRatio||1;
-    if(!W||!H)return;
+    var real=MODE===null?REAL:MODE,days=AN?Number(el("pnD").value):0,from0=days===1?new Date().setHours(0,0,0,0):(days?Date.now()-days*86400000:0),a=rows(real).filter(function(x){return x.t>=from0}),cv=el("cPn"),W=cv.clientWidth,H=cv.clientHeight,d=window.devicePixelRatio||1;
+    if(!AN&&(!W||!H))return;
     var sum=0,line=[0];a.forEach(function(x){sum+=x.real;line.push(sum)});
     el("pnR").className="btn sm"+(real?" on":"");el("pnP").className="btn sm"+(real?"":" on");
     el("pnT").textContent="Статистика · "+money(sum)+" · "+a.length;
-    var s=[real,a.length,sum.toFixed(4),W,H,AN].join();if(s===sig)return;sig=s;
+    var s=[real,a.length,sum.toFixed(4),W,H,AN,days].join();if(s===sig)return;sig=s;
     cv.width=W*d;cv.height=H*d;var g=cv.getContext("2d");g.setTransform(d,0,0,d,0,0);
     g.fillStyle="#242424";g.fillRect(0,0,W,H);
     var AX=64,PW=W-AX,lo=Math.min.apply(null,line),hi=Math.max.apply(null,line);if(hi-lo<1){hi+=0.5;lo-=0.5}
@@ -2866,16 +2866,33 @@ var THC={up:"#24c87d",dn:"#f05064"};
       h+="<tr><td>"+pad(dt.getDate())+"."+pad(dt.getMonth()+1)+" "+hms(x.t)+"</td><td>"+esc(x.m||"—")+"</td><td>"+esc(x.s||"—")+"</td><td>"+f(x.n,0)+"</td><td>"+f(x.o,1)+"</td><td>"+f(x.c,1)+'</td><td style="color:'+(x.real>=0?"#3cc45a":"#ff5a5a")+'">'+money(x.real)+"</td></tr>";
     });
     if(AN){
-      h="<table>";
-      var grp=function(title,list){
-        h+="<tr><th style=text-align:left>"+title+"</th><th>Сделок</th><th>Винрейт</th><th>Профит</th></tr>";
-        list.forEach(function(q){var z=a.filter(q[1]),w=z.filter(function(x){return x.real>0}).length,p=z.reduce(function(m,x){return m+x.real},0);
-          h+="<tr><td style=text-align:left>"+q[0]+"</td><td>"+z.length+"</td><td>"+(z.length?Math.round(w/z.length*100)+"%":"—")+'</td><td style="color:'+(p>=0?"#3cc45a":"#ff5a5a")+'">'+money(p)+"</td></tr>"});
-      };
-      var by=function(k,lo,hi){return function(x){return x[k]!==undefined&&x[k]>=lo&&x[k]<hi}};
-      grp("Вход: до конца окна",[["больше 3 мин",by("l",180,1e9)],["1–3 мин",by("l",60,180)],["30–60 с",by("l",30,60)],["меньше 30 с",by("l",-1e9,30)]]);
-      grp("Цена входа",[["до 20¢",by("o",0,20)],["20–40¢",by("o",20,40)],["40–60¢",by("o",40,60)],["60–80¢",by("o",60,80)],["от 80¢",by("o",80,101)]]);
+      var col=function(p){return'<td style="color:'+(p>=0?"#3cc45a":"#ff5a5a")+'">'+money(p)+"</td>"};
+      var st=function(z){var w=0,l=0,wp=0,lp=0;z.forEach(function(x){if(x.real>0){w++;wp+=x.real}else{l++;lp-=x.real}});return{n:z.length,w:w,wr:z.length?Math.round(w/z.length*100):0,aw:w?wp/w:0,al:l?lp/l:0,p:wp-lp,pf:lp?wp/lp:0}};
+      var by=function(k,lo,hi){return function(x){return x[k]!==undefined&&x[k]!==null&&x[k]>=lo&&x[k]<hi}};
+      var LT=[["за 3+ мин",by("l",180,1e9)],["за 1–3 мин",by("l",60,180)],["за 30–60 с",by("l",30,60)],["меньше 30 с",by("l",-1e9,30)]];
+      var PR=[["до 20¢",by("o",0,20)],["20–40¢",by("o",20,40)],["40–60¢",by("o",40,60)],["60–80¢",by("o",60,80)],["80–90¢",by("o",80,90)],["от 90¢",by("o",90,101)]];
+      var usd=function(x){return x.n&&x.o?x.n*x.o/100:undefined};
+      var t=st(a),run=0,worst=0,cum=0,top=0,dd=0;
+      a.forEach(function(x){run=x.real>0?0:run+1;worst=Math.max(worst,run);cum+=x.real;top=Math.max(top,cum);dd=Math.max(dd,top-cum)});
+      var need=t.aw+t.al?Math.round(t.al/(t.aw+t.al)*100):0;
+      h="<table><tr><th style=text-align:left>Итого</th><th></th></tr>";
+      [["Сделок",t.n],["Винрейт",t.wr+"%"],["Нужен винрейт, чтобы выйти в ноль",need+"%"],["Средний выигрыш",money(t.aw)],["Средний проигрыш",money(-t.al)],["Худшая серия минусов",worst+" подряд"],["Самая большая просадка",money(-dd)]].forEach(function(q){h+="<tr><td style=text-align:left>"+q[0]+"</td><td>"+q[1]+"</td></tr>"});
+      h+="</table>";
+      var head=function(title){return"<table><tr><th style=text-align:left>"+title+"</th><th>Сделок</th><th>Винрейт</th><th>Ср. +</th><th>Ср. −</th><th>Профит</th></tr>"};
+      var row=function(name,q){return"<tr><td style=text-align:left>"+name+"</td><td>"+q.n+"</td><td>"+q.wr+"%</td><td>"+money(q.aw)+"</td><td>"+money(-q.al)+"</td>"+col(q.p)+"</tr>"};
+      var grp=function(title,list){var body="";list.forEach(function(q){var z=a.filter(q[1]);if(z.length)body+=row(q[0],st(z))});if(body)h+=head(title)+body+"</table>"};
+      var mix=[];LT.forEach(function(L){PR.forEach(function(P){var z=a.filter(function(x){return L[1](x)&&P[1](x)});if(z.length>=10)mix.push([P[0]+", "+L[0],st(z)])})});
+      mix.sort(function(x,y){return y[1].p-x[1].p});
+      var good=mix.filter(function(q){return q[1].p>0}).slice(0,3),bad=mix.filter(function(q){return q[1].p<0}).slice(-3).reverse();
+      if(good.length)h+=head("Где зарабатываешь (от 10 сделок)")+good.map(function(q){return row(q[0],q[1])}).join("")+"</table>";
+      if(bad.length)h+=head("Где сливаешь (от 10 сделок)")+bad.map(function(q){return row(q[0],q[1])}).join("")+"</table>";
+      grp("Вход: до конца окна",LT);grp("Цена входа",PR);
+      grp("Сумма входа",[["до $2",function(x){return usd(x)<2}],["$2–5",function(x){return usd(x)>=2&&usd(x)<5}],["$5–10",function(x){return usd(x)>=5&&usd(x)<10}],["от $10",function(x){return usd(x)>=10}]]);
+      grp("Как вышел",[["продал раньше",function(x){return !x.e}],["досидел до конца",function(x){return !!x.e}]]);
       grp("Сторона",[["UP",function(x){return x.s==="Up"}],["DOWN",function(x){return x.s==="Down"}]]);
+      grp("Монета",["BTC","ETH","SOL","XRP","DOGE"].map(function(c){return[c,function(x){return String(x.m).toUpperCase()===c}]}));
+      var hrs=[];for(var q0=0;q0<24;q0+=4)(function(f){hrs.push([pad(f)+":00–"+pad(f+4)+":00",function(x){var g0=new Date(x.t).getHours();return g0>=f&&g0<f+4}])})(q0);
+      grp("Время суток",hrs);h+="<table>";
     }
     el("pnL").innerHTML=h+"</table>";
   }
@@ -2955,27 +2972,28 @@ function replay(rows: any[], done: Map<string, number>) {
   const list = rows.filter((x) => /updown|up-or-down/.test(String(x.eventSlug ?? x.slug ?? ""))).sort((a, b) => a.timestamp - b.timestamp || rank(a) - rank(b));
   const held = new Map<string, { n: number; cost: number; rlp: number; cond: string; t: number }>();
   const hist: Array<{ t: number; real: number; m?: string; s?: string; n?: number; o?: number; c?: number }> = [], rl = new Map<string, number>();
-  const info = (x: any) => ({ m: String(x.eventSlug ?? x.slug ?? "").split("-")[0].toUpperCase(), s: String(x.outcome ?? "") });
+  const sideOf = (x: any): string => { const o = String(x.outcome ?? "").trim().toLowerCase(); if (o === "up" || o === "yes") return "Up"; if (o === "down" || o === "no") return "Down"; const i = x.outcomeIndex === undefined || x.outcomeIndex === "" ? -1 : Number(x.outcomeIndex); return i === 0 ? "Up" : i === 1 ? "Down" : ""; };
+  const info = (x: any) => ({ m: String(x.eventSlug ?? x.slug ?? "").split("-")[0].toUpperCase(), s: sideOf(x) });
   const add = (id: string, t: number, real: number): void => { hist.push({ t, real }); rl.set(id, (rl.get(id) ?? 0) + real); };
   for (const x of list) {
     const id = String(x.asset ?? ""), size = Number(x.size), usd = Number(x.usdcSize), t = Number(x.timestamp) * 1000;
     if (x.type === "TRADE" && x.side === "BUY") {
       const h: any = held.get(id) ?? { n: 0, cost: 0, rlp: 0, cond: String(x.conditionId), t };
       if (h.t0 === undefined) { const sl = String(x.eventSlug ?? x.slug ?? ""), st = Number(sl.match(/(\d{9,})$/)?.[1]); h.t0 = t; h.left = st ? st + (sl.includes("-15m-") ? 900 : 300) - t / 1000 : undefined; }
-      h.n += size; h.cost += usd; h.t = t; held.set(id, h);
+      h.side = h.side || sideOf(x); h.coin = h.coin || info(x).m; h.n += size; h.cost += usd; h.t = t; held.set(id, h);
     } else if (x.type === "REDEEM" && !id) {
-      let cost = 0, last = "", cnt = 0, left: number | undefined;
-      for (const [k, h] of held) if (h.cond === String(x.conditionId)) { cost += h.cost; cnt += h.n; left = (h as any).left; last = k; held.delete(k); }
-      if (last) { add(last, t, usd - cost); Object.assign(hist[hist.length - 1], info(x), { s: "расчёт", o: cnt ? cost / cnt * 100 : undefined, l: left }); }
+      let cost = 0, last = "", cnt = 0, left: number | undefined, side = "", coinM = "";
+      for (const [k, h] of held) if (h.cond === String(x.conditionId)) { cost += h.cost; cnt += h.n; left = (h as any).left; side = (h as any).side; coinM = (h as any).coin; last = k; held.delete(k); }
+      if (last) { add(last, t, usd - cost); Object.assign(hist[hist.length - 1], info(x), { m: coinM, s: side, e: 1, n: cnt, o: cnt ? cost / cnt * 100 : undefined, l: left }); }
     } else {
       const h = held.get(id);
       if (!h || !(size > 0)) continue;
       const take = Math.min(size, h.n), part = h.cost * take / h.n, real = usd * take / size - part;
-      h.n -= take; h.cost -= part; h.rlp += real; add(id, t, real); Object.assign(hist[hist.length - 1], info(x), { n: take, o: part / take * 100, c: usd / size * 100, l: (h as any).left });
+      h.n -= take; h.cost -= part; h.rlp += real; add(id, t, real); Object.assign(hist[hist.length - 1], info(x), { n: take, o: part / take * 100, c: usd / size * 100, l: (h as any).left, s: (h as any).side || sideOf(x) });
       if (h.n < 0.01) held.delete(id);
     }
   }
-  for (const [id, h] of held) { const r = done.get(id); if (r !== undefined) { add(id, h.t, r * h.n - h.cost); Object.assign(hist[hist.length - 1], { o: h.cost / h.n * 100, l: (h as any).left }); held.delete(id); } } // сгоревшие/невыкупленные
+  for (const [id, h] of held) { const r = done.get(id); if (r !== undefined) { add(id, h.t, r * h.n - h.cost); Object.assign(hist[hist.length - 1], { o: h.cost / h.n * 100, l: (h as any).left, s: (h as any).side, m: (h as any).coin, n: h.n, e: 1 }); held.delete(id); } } // сгоревшие/невыкупленные
   hist.sort((a, b) => a.t - b.t);
   return { hist, held, rl };
 }
