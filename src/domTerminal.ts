@@ -2833,7 +2833,7 @@ var THC={up:"#24c87d",dn:"#f05064"};
   document.head.appendChild(st);
   function set(v){ON=v;sig="";try{localStorage.setItem("pnl1",v?"1":"0")}catch(e){}box.classList.toggle("pnl",v);draw();setTimeout(function(){window.dispatchEvent(new Event("resize"))},30)}
   [el("rsCl"),el("tkOff")].forEach(function(n){var b=document.createElement("button");b.className="btn sm";b.textContent="профит";b.onclick=function(){set(true)};n.parentNode.appendChild(b)});
-  el("pnX").onclick=function(){set(false)};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("cPn").style.display=AN?"none":"";el("pnL").style.cssText+=AN?";flex:1 1 0;height:0":";flex:none;height:150px";el("pnD").style.display=AN?"":"none";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
+  el("pnX").onclick=function(){set(false)};var SEL="";el("pnL").onclick=function(e){var r=e.target.closest("tr[data-k]");if(!r||!AN)return;SEL=r.getAttribute("data-k");sig="";draw();this.scrollTop=0};var AN=false;el("pnA").onclick=function(){AN=!AN;this.classList.toggle("on",AN);el("cPn").style.display=AN?"none":"";el("pnL").style.cssText+=AN?";flex:1 1 0;height:0":";flex:none;height:150px";el("pnD").style.display=AN?"":"none";sig="";draw()};el("pnR").onclick=function(){MODE=true;sig="";draw()};el("pnP").onclick=function(){MODE=false;sig="";draw()};
   function rows(real){
     if(real){var from=0;try{from=Number(localStorage.getItem("ststart1"))||0}catch(e){}return (RH1||[]).filter(function(x){return x.t>=from})}
     return PAPER.log.filter(function(x){return x.real}).slice().reverse().map(function(x){
@@ -2847,7 +2847,7 @@ var THC={up:"#24c87d",dn:"#f05064"};
     var sum=0,line=[0];a.forEach(function(x){sum+=x.real;line.push(sum)});
     el("pnR").className="btn sm"+(real?" on":"");el("pnP").className="btn sm"+(real?"":" on");
     el("pnT").textContent="Статистика · "+money(sum)+" · "+a.length;
-    var s=[real,a.length,sum.toFixed(4),W,H,AN,days].join();if(s===sig)return;sig=s;
+    var s=[real,a.length,sum.toFixed(4),W,H,AN,days,SEL].join();if(s===sig)return;sig=s;
     cv.width=W*d;cv.height=H*d;var g=cv.getContext("2d");g.setTransform(d,0,0,d,0,0);
     g.fillStyle="#242424";g.fillRect(0,0,W,H);
     var AX=64,PW=W-AX,lo=Math.min.apply(null,line),hi=Math.max.apply(null,line);if(hi-lo<1){hi+=0.5;lo-=0.5}
@@ -2878,14 +2878,14 @@ var THC={up:"#24c87d",dn:"#f05064"};
       h="<table><tr><th style=text-align:left>Итого</th><th></th></tr>";
       [["Сделок",t.n],["Винрейт",t.wr+"%"],["Нужен винрейт, чтобы выйти в ноль",need+"%"],["Средний выигрыш",money(t.aw)],["Средний проигрыш",money(-t.al)],["Худшая серия минусов",worst+" подряд"],["Самая большая просадка",money(-dd)]].forEach(function(q){h+="<tr><td style=text-align:left>"+q[0]+"</td><td>"+q[1]+"</td></tr>"});
       h+="</table>";
-      var head=function(title){return"<table><tr><th style=text-align:left>"+title+"</th><th>Сделок</th><th>Винрейт</th><th>Ср. +</th><th>Ср. −</th><th>Профит</th></tr>"};
-      var row=function(name,q){return"<tr><td style=text-align:left>"+name+"</td><td>"+q.n+"</td><td>"+q.wr+"%</td><td>"+money(q.aw)+"</td><td>"+money(-q.al)+"</td>"+col(q.p)+"</tr>"};
-      var grp=function(title,list){var body="";list.forEach(function(q){var z=a.filter(q[1]);if(z.length)body+=row(q[0],st(z))});if(body)h+=head(title)+body+"</table>"};
-      var mix=[];LT.forEach(function(L){PR.forEach(function(P){var z=a.filter(function(x){return L[1](x)&&P[1](x)});if(z.length>=10)mix.push([P[0]+", "+L[0],st(z)])})});
+      var FL={},cur="";var head=function(title){cur=title;return"<table><tr><th style=text-align:left>"+title+"</th><th>Сделок</th><th>Винрейт</th><th>Ср. +</th><th>Ср. −</th><th>Профит</th></tr>"};
+      var row=function(name,q,fn){var key=cur+" · "+name;FL[key]=fn;return"<tr data-k=\""+key+"\" style=cursor:pointer><td style=text-align:left>"+name+" ›</td><td>"+q.n+"</td><td>"+q.wr+"%</td><td>"+money(q.aw)+"</td><td>"+money(-q.al)+"</td>"+col(q.p)+"</tr>"};
+      var grp=function(title,list){cur=title;var body="";list.forEach(function(q){var z=a.filter(q[1]);if(z.length)body+=row(q[0],st(z),q[1])});if(body)h+=head(title)+body+"</table>"};
+      var mix=[];LT.forEach(function(L){PR.forEach(function(P){var z=a.filter(function(x){return L[1](x)&&P[1](x)});if(z.length>=10)mix.push([P[0]+", "+L[0],st(z),function(x){return L[1](x)&&P[1](x)}])})});
       mix.sort(function(x,y){return y[1].p-x[1].p});
       var good=mix.filter(function(q){return q[1].p>0}).slice(0,3),bad=mix.filter(function(q){return q[1].p<0}).slice(-3).reverse();
-      if(good.length)h+=head("Где зарабатываешь (от 10 сделок)")+good.map(function(q){return row(q[0],q[1])}).join("")+"</table>";
-      if(bad.length)h+=head("Где сливаешь (от 10 сделок)")+bad.map(function(q){return row(q[0],q[1])}).join("")+"</table>";
+      if(good.length)h+=head("Где зарабатываешь (от 10 сделок)")+good.map(function(q){return row(q[0],q[1],q[2])}).join("")+"</table>";
+      if(bad.length)h+=head("Где сливаешь (от 10 сделок)")+bad.map(function(q){return row(q[0],q[1],q[2])}).join("")+"</table>";
       grp("Вход: до конца окна",LT);grp("Цена входа",PR);
       grp("Сумма входа",[["до $2",function(x){return usd(x)<2}],["$2–5",function(x){return usd(x)>=2&&usd(x)<5}],["$5–10",function(x){return usd(x)>=5&&usd(x)<10}],["от $10",function(x){return usd(x)>=10}]]);
       grp("Как вышел",[["продал раньше",function(x){return !x.e}],["досидел до конца",function(x){return !!x.e}]]);
@@ -2893,6 +2893,18 @@ var THC={up:"#24c87d",dn:"#f05064"};
       grp("Монета",["BTC","ETH","SOL","XRP","DOGE"].map(function(c){return[c,function(x){return String(x.m).toUpperCase()===c}]}));
       var hrs=[];for(var q0=0;q0<24;q0+=4)(function(f){hrs.push([pad(f)+":00–"+pad(f+4)+":00",function(x){var g0=new Date(x.t).getHours();return g0>=f&&g0<f+4}])})(q0);
       grp("Время суток",hrs);h+="<table>";
+      if(SEL&&FL[SEL]){
+        var z=a.filter(FL[SEL]),held=function(x){if(x.e||x.l===undefined)return undefined;var v=x.l-(Math.ceil(x.t/300000)*300000-x.t)/1000;return v>=0?v:undefined};
+        var avg=function(list,f,d2,u){var v=list.map(f).filter(function(q){return q!==undefined&&q!==null&&isFinite(q)});return v.length?(v.reduce(function(m,q){return m+q},0)/v.length).toFixed(d2)+u:"—"};
+        var W1=z.filter(function(x){return x.real>0}),L1=z.filter(function(x){return x.real<=0});
+        h='<table><tr data-k="" style=cursor:pointer><th style=text-align:left>‹ назад</th></tr><tr><td style=text-align:left><b>'+esc(SEL)+"</b></td></tr></table>";
+        h+="<table><tr><th style=text-align:left>В среднем</th><th>Плюсовые ("+W1.length+")</th><th>Минусовые ("+L1.length+")</th></tr>";
+        [["Вошёл за, с до конца",function(x){return x.l},0," с"],["Цена входа",function(x){return x.o},1,"¢"],["Сумма входа",usd,2," $"],["Держал",held,0," с"],["Из них UP",function(x){return x.s?(x.s==="Up"?100:0):undefined},0,"%"]].forEach(function(q){h+="<tr><td style=text-align:left>"+q[0]+"</td><td>"+avg(W1,q[1],q[2],q[3])+"</td><td>"+avg(L1,q[1],q[2],q[3])+"</td></tr>"});
+        h+="</table><table><tr><th>Время</th><th>Сторона</th><th>Откр.</th><th>Закр.</th><th>Вошёл за</th><th>Держал</th><th>Сумма</th><th>Профит</th></tr>";
+        var n1=function(v,d2,u){return v===undefined||v===null?"—":Number(v).toFixed(d2)+u};
+        z.slice().sort(function(x,y){return y.real-x.real}).forEach(function(x){var dt=new Date(x.t);h+="<tr><td>"+pad(dt.getDate())+"."+pad(dt.getMonth()+1)+" "+hms(x.t)+"</td><td>"+(x.s||"—")+"</td><td>"+n1(x.o,1,"")+"</td><td>"+n1(x.c,1,"")+"</td><td>"+n1(x.l,0," с")+"</td><td>"+n1(held(x),0," с")+"</td><td>"+n1(usd(x),2,"")+"</td>"+col(x.real)+"</tr>"});
+        h+="<table>";
+      }
     }
     el("pnL").innerHTML=h+"</table>";
   }
@@ -3007,7 +3019,7 @@ async function syncActivity(): Promise<void> {
     const body: any = await r.json();
     const rows = (body.data ?? []).map((a: any) => ({
       type: a.type, side: a.side, size: a.size, usdcSize: a.usdc_size, asset: a.token_id ?? "",
-      conditionId: a.condition_id, eventSlug: a.event_slug, slug: a.slug, timestamp: a.timestamp,
+      conditionId: a.condition_id, outcome: a.outcome, outcomeIndex: a.outcome_index, eventSlug: a.event_slug, slug: a.slug, timestamp: a.timestamp,
     }));
     const x = replay(rows, resolved);
     lHist.length = 0; lHist.push(...x.hist);
