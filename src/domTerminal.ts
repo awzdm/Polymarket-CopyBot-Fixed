@@ -1268,6 +1268,20 @@ function setTpSl(tok,q){
   if(REAL){rpost("/api/tpsl",{key:coin+"|"+win,slug:M?M.slug:"",tok:tok,kind:kind,q:nq},function(r){toast(r.ok?(nq===null?nm+" снят":nm+" "+q+"¢"):"⛔ "+r.err);pollLive()});return}
   tt[kind]=nq;psave();toast(nq===null?nm+" снят":nm+" "+q+"¢ на "+tok);
 }
+/** Клавиша S: стоп в безубыток (или на цент ниже, если цена стоит ровно на нём). Повторное нажатие стоп не снимает. */
+function stopBE(toks){
+  var S=PS(),any=false;if(!S||!M)return;
+  toks.forEach(function(t){
+    var p=S.pos[t],v=V[t];if(!p||p.n<=0||!v.have)return;any=true;
+    var be=Math.floor(beOf(p)+1e-6);
+    if(v.bb<be){toast(t+": цена "+v.bb+"¢ уже ниже безубытка "+be+"¢, стоп туда не поставить");beep("err");return}
+    var q=Math.max(1,Math.min(99,be,v.bb-1)),cur=REAL?LIVE.tpsl[t]:S.tpsl[t];
+    if(q>=v.bb){toast(t+": ставить стоп некуда, цена "+v.bb+"¢");return}
+    if(cur&&cur.sl===q){toast("Стоп "+t+" уже стоит на "+q+"¢");return}
+    setTpSl(t,q);
+  });
+  if(!any)toast("Нет открытой позиции");
+}
 /** Отложка: V+ЛКМ по цене. Когда ask дойдёт до этой цены (упал до неё или вырос до неё) — мгновенная покупка по рынку. */
 function setPend(tok,q){
   var v=V[tok],n=PAPER.size,nm="Отложка";
@@ -1460,6 +1474,7 @@ document.addEventListener("keydown",function(e){
   if(tg!=="INPUT"&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.code==="Digit0"||e.code==="Numpad0")){setUsd(true);toast("Объём: $1 по рынку");return}
   if(e.code==="Space"){e.preventDefault();cancelTok(HOV?[HOV]:["Up","Down"]);return}
   if(kk==="д"||kk==="d"||e.code==="KeyD"){e.preventDefault();exitPos(HOV?[HOV]:["Up","Down"],e.shiftKey);return}
+  if(e.code==="KeyS"&&tg!=="INPUT"&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();if(!e.repeat)stopBE(HOV?[HOV]:["Up","Down"]);return}
   if(e.code==="ShiftLeft"){if(!e.repeat)allW(function(w){w.recenter()});return}
   if(e.code==="KeyC"){cHeld=true;return}
   if(e.code==="KeyV"){vHeld=true;return}
