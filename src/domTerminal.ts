@@ -2964,9 +2964,50 @@ var FV={p:null,move:null};
     var m=(b.px-q[0][1])/q[0][1]*100;
     if(TH>0&&Math.abs(m)>=TH&&now-last>5000){
       last=now;tag.textContent=(m>0?"▲":"▼")+" импульс "+pctTxt(m);tag.style.background=m>0?"#138a1e":"#c00000";tag.style.display="block";
-      beep(m>0?"ok":"err");setTimeout(function(){tag.style.display="none"},2000);
+      beep(m>0?"in":"err");setTimeout(function(){tag.style.display="none"},2000);
     }
   },100);
+})();
+// ───── режим рынка: «пила» или направленный ход (по минутным свечам Binance за 20 минут). Только подсказка ─────
+(function(){
+  var N=20,data=null,key="",busy=false,at=0;
+  function tag(id){var h=el(id).parentNode.querySelector("h3"),d=document.createElement("span");d.style.cssText="margin-right:auto;white-space:nowrap;overflow:hidden;font:bold 12px Verdana,sans-serif;padding:0 7px;line-height:18px;color:#fff;display:none";h.insertBefore(d,h.lastElementChild);return d}
+  var A=tag("cUp"),B=tag("cDn");
+  function load(){
+    if(coin!==key){key=coin;data=null;busy=false;at=0}
+    if(busy||Date.now()-at<3000)return;busy=true;at=Date.now();var k0=key;
+    fetch("https://fapi.binance.com/fapi/v1/klines?symbol="+k0+"USDT&interval=1m&limit=200").then(function(r){return r.json()}).then(function(a){
+      if(k0!==key)return;busy=false;if(Array.isArray(a))data={t:Date.now(),c:a.map(function(r){return{o:+r[1],h:+r[2],l:+r[3],c:+r[4]}})};
+    }).catch(function(){if(k0===key)busy=false});
+  }
+  function calc(c){
+    var z=c.slice(-N),i,path=0,rng=0,body=0,up=0,dn=0;
+    if(z.length<N)return null;
+    var avg=c.reduce(function(a,x){return a+x.h-x.l},0)/c.length;
+    for(i=0;i<N;i++){
+      var x=z[i],r=x.h-x.l,u=x.h-Math.max(x.o,x.c),d=Math.min(x.o,x.c)-x.l;
+      path+=Math.abs(x.c-(i?z[i-1].c:x.o));rng+=r;body+=Math.abs(x.c-x.o);
+      // прокид: хвост больше половины свечи, и сама свеча не мелкая
+      if(r>avg*0.8){if(u>r*0.5)up++;if(d>r*0.5)dn++}
+    }
+    var net=z[N-1].c-z[0].o;
+    return{er:path?Math.abs(net)/path:0,wick:rng?1-body/rng:0,net:net,pct:net/z[0].o*100,up:up,dn:dn,vol:avg?rng/N/avg:1};
+  }
+  function put(d,text,bg){d.style.display="inline-block";d.textContent=text;d.style.background=bg}
+  setInterval(function(){
+    load();
+    if(!data||Date.now()-data.t>15000){put(A,"режим: нет данных","#666");B.style.display="none";return}
+    var m=calc(data.c);if(!m)return;
+    var er=Math.round(m.er*100),text,bg;
+    if(m.er>=0.45&&m.wick<0.55){text=(m.net>0?"▲ ДВИЖЕНИЕ ВВЕРХ":"▼ ДВИЖЕНИЕ ВНИЗ");bg=m.net>0?"#138a1e":"#c00000"}
+    else if(m.er<0.2||m.up+m.dn>=6){text="⚠ ПИЛА";bg="#d97706"}
+    else{text="НЕЯСНО";bg="#666"}
+    if(m.vol<0.6)text+=" · тихо";else if(m.vol>1.6)text+=" · бешено";
+    put(A,text,bg);
+    put(B,"прямота "+er+" · прокиды ↑"+m.up+" ↓"+m.dn,"#444");
+    A.title="за 20 минут: "+pctTxt(m.pct)+", прямота "+er+" из 100, хвосты "+Math.round(m.wick*100)+"%";
+    B.title="прямота: 100 = цена шла в одну сторону, 0 = топталась. Прокиды: свечи с длинным хвостом вверх и вниз";
+  },500);
 })();
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
