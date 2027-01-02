@@ -1834,6 +1834,13 @@ function draw(tok,dt){
   var cp0=candlePct("bn");if(cp0!==null){ctx.fillStyle=cp0>=0?"#138a1e":"#c00000";ctx.fillText("св "+pctTxt(cp0),rx,64)}
   if(FV.move!==null){ctx.fillStyle=C.tx;ctx.fillText("цель "+pctTxt(FV.move),rx,82)}
   if(FV.p!==null){ctx.fillStyle="#1565c0";ctx.fillText("оц "+Math.round(tok==="Up"?FV.p:100-FV.p)+"¢",rx,100)}
+  var ms=MS&&MS[tok];
+  if(ms&&ms.n>=50){
+    var verdict=ms.ask>ms.hi?"ДОРОГО":(ms.ask<ms.lo?"ДЁШЕВО":"по рынку");
+    ctx.fillStyle=C.tx;ctx.fillText("было "+ms.n+": "+ms.wr+"%",rx,120);
+    ctx.fillStyle=ms.ask>ms.hi?"#c00000":(ms.ask<ms.lo?"#138a1e":"#555");ctx.fillText(verdict,rx,138);
+    if(ms.mn>=50){ctx.fillStyle=C.tx;ctx.fillText((ms.saw?"в пилу: ":"без пилы: ")+ms.mwr+"%",rx,156)}
+  }else if(MS){ctx.fillStyle="#777";ctx.fillText(ms?"мало данных: "+ms.n:"окон: "+MS.total,rx,120)}
   ctx.font=fs+"px "+DFAM;
   // метки тейка/стопа слева от лесенки: [сколько будет] [*TP*/*SL*] — поверх пузырей
   if(v._pl&&v._pl.length){
@@ -3013,6 +3020,14 @@ var FV={p:null,move:null};
     B.title="прямота: 100 = цена шла в одну сторону, 0 = топталась. Прокиды: свечи с длинным хвостом вверх и вниз";
   },500);
 })();
+// ───── статистика окон у стакана ─────
+var MS=null;
+setInterval(function(){
+  if(!M||!NAV||NAV.state!=="live"||win!==5){MS=null;return}
+  var left=(M.closeMs-(Date.now()+skew))/1000,c0=coin,slug=M.slug;
+  fetch("/api/mstat?t="+encodeURIComponent(tk)+"&coin="+c0+"&left="+left.toFixed(0)+"&up="+(V.Up.have?V.Up.ba:0)+"&dn="+(V.Down.have?V.Down.ba:0),{cache:"no-store"})
+    .then(function(r){return r.json()}).then(function(j){if(M&&M.slug===slug&&coin===c0)MS=j}).catch(function(){MS=null});
+},1000);
 buildFoot();applyPal();drawBtns();connect();connectCl();connectBn();setInterval(ui,250);requestAnimationFrame(frame);
 </script></body></html>`;
 
@@ -3774,6 +3789,99 @@ function riskCheck(real: number, total: number): void {
 }
 const exiting = new Set<string>(); // токены, по которым выход уже летит
 const inflight = new Set<Promise<any>>(); // лимитки на покупку, которые сейчас в пути
+// ───── статистика окон: что стоило и чем кончилось (пишет круглые сутки, 5-минутные окна всех монет) ─────
+const STATS_FILE = process.env.DOM_STATS_FILE ?? (fs.existsSync("/data") ? "/data/mkt_stats.jsonl" : "mkt_stats.jsonl");
+const SNAPS = [240, 180, 120, 90, 60, 30, 15];
+/** [ask UP ¢, ask DOWN ¢, цена минус цель %, прямота 0..1] */
+type Snap = [number, number, number | null, number | null];
+interface Win { s: string; c: string; t: number; w: number; p: Record<string, Snap> }
+const wins: Win[] = [];
+try { for (const l of fs.readFileSync(STATS_FILE, "utf8").split("\n")) { if (l) try { wins.push(JSON.parse(l)); } catch { /* битая строка */ } } } catch { /* файла ещё нет */ }
+const winOpen = new Map<string, { c: string; t: number; up: string; p: Record<string, Snap>; took: Set<number>; tried: number }>();
+const erNow = new Map<string, number>();
+async function coinEr(short: string): Promise<number | null> {
+  const a = await binGet(`/api/v3/klines?symbol=${short}USDT&interval=1m&limit=20`);
+  if (!Array.isArray(a) || a.length < 20) return null;
+  let path = 0, prev = Number(a[0][1]);
+  for (const r of a) { const c = Number(r[4]); path += Math.abs(c - prev); prev = c; }
+  const er = path ? Math.abs(prev - Number(a[0][1])) / path : 0;
+  erNow.set(short, er);
+  return er;
+}
+async function takeSnap(slug: string, b: number): Promise<void> {
+  const w = winOpen.get(slug);
+  if (!w) return;
+  try {
+    const r = await fetch(`${CLOB_HOST}/book?token_id=${w.up}`, { signal: AbortSignal.timeout(3000) });
+    const ob: any = await r.json();
+    const bids = (ob.bids ?? []).map((o: any) => Number(o.price)), asks = (ob.asks ?? []).map((o: any) => Number(o.price));
+    if (!bids.length || !asks.length) return;
+    const cl = clS(w.c);
+    const open = cl.tw.find((x) => x[0] >= w.t - 300_000);
+    const live = Date.now() - (pmBy.get(w.c) ?? 0) < 5000;
+    const dist = live && cl.px && open && open[0] < w.t - 297_000 ? (cl.px - open[1]) / open[1] * 100 : null;
+    w.p[String(b)] = [Math.round(Math.min(...asks) * 100), Math.round((1 - Math.max(...bids)) * 100), dist, await coinEr(w.c)];
+  } catch { /* пропускаем этот срез */ }
+}
+if (!MOCK) setInterval(() => {
+  const now = Date.now();
+  for (const c of COINS) {
+    const mk = markets.get(keyOf(c.short, 5));
+    if (!mk) continue;
+    const left = (mk.m.closeTimeMs - now) / 1000;
+    for (const b of SNAPS) {
+      if (left > b || left <= b - 5) continue;
+      let w = winOpen.get(mk.m.eventSlug);
+      if (!w) { w = { c: c.short, t: mk.m.closeTimeMs, up: mk.m.upTokenId, p: {}, took: new Set(), tried: 0 }; winOpen.set(mk.m.eventSlug, w); }
+      if (!w.took.has(b)) { w.took.add(b); void takeSnap(mk.m.eventSlug, b); }
+    }
+  }
+}, 1000);
+/** Кто выиграл — берём официальный итог у Polymarket (Gamma), а не считаем сами. */
+if (!MOCK) setInterval(() => {
+  const due = [...winOpen].filter(([, w]) => Date.now() > w.t + 90_000).slice(0, 5);
+  for (const [slug, w] of due) void (async () => {
+    if (++w.tried > 40 || !Object.keys(w.p).length) { winOpen.delete(slug); return; }
+    try {
+      const r = await fetch("https://gamma-api.polymarket.com/events?slug=" + encodeURIComponent(slug), { signal: AbortSignal.timeout(5000) });
+      const m = ((await r.json()) as any)?.[0]?.markets?.[0];
+      if (!m?.closed) return;
+      const px = JSON.parse(m.outcomePrices), names = JSON.parse(m.outcomes);
+      const up = Number(px[names.findIndex((n: string) => String(n).toLowerCase() === "up")]);
+      if (!(up === 0 || up === 1) || !winOpen.delete(slug)) return;
+      const row: Win = { s: slug, c: w.c, t: w.t, w: up, p: w.p };
+      wins.push(row);
+      fs.appendFileSync(STATS_FILE, JSON.stringify(row) + "\n");
+    } catch { /* попробуем позже */ }
+  })();
+}, 20_000);
+/** Сколько раз сторона за такую же цену выигрывала. lo/hi — разброс, в котором лежит настоящая доля (95%). */
+function winStat(b: number, ask: number, saw: boolean | null): { n: number; wr: number; lo: number; hi: number } {
+  let n = 0, k = 0;
+  for (const w of wins) {
+    const q = w.p[String(b)];
+    if (!q || (saw !== null && (q[3] === null || (q[3] < 0.2) !== saw))) continue;
+    if (Math.abs(q[0] - ask) <= 4) { n++; k += w.w; }
+    if (Math.abs(q[1] - ask) <= 4) { n++; k += 1 - w.w; }
+  }
+  if (!n) return { n: 0, wr: 0, lo: 0, hi: 100 };
+  const p = k / n, z = 1.96, d = 1 + z * z / n, mid = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return { n, wr: Math.round(p * 100), lo: (mid - h) * 100, hi: (mid + h) * 100 };
+}
+function mstat(coin: string, left: number, up: number, dn: number): any {
+  const b = SNAPS.reduce((x, y) => (Math.abs(y - left) < Math.abs(x - left) ? y : x));
+  const out: any = { total: wins.length };
+  if (Math.abs(b - left) > Math.max(10, b * 0.2)) return out;
+  const er = erNow.get(coin);
+  void coinEr(coin);
+  for (const [name, ask] of [["Up", up], ["Down", dn]] as const) {
+    if (!(ask >= 1 && ask <= 99)) continue;
+    const all = winStat(b, ask, null);
+    const mode = er === undefined ? null : winStat(b, ask, er < 0.2);
+    out[name] = { ...all, ask, saw: er === undefined ? null : er < 0.2, mn: mode?.n ?? 0, mwr: mode?.wr ?? 0 };
+  }
+  return out;
+}
 const srv = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
@@ -3853,7 +3961,8 @@ const srv = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/api/hist") { jsonOut(res, lHist); return; }
-    if (url.pathname === "/api/export") { void exportAll().then((j) => jsonOut(res, j)); return; }
+    if (url.pathname === "/api/export") { void exportAll().then((j) => jsonOut(res, { ...j, windows: wins })); return; }
+    if (url.pathname === "/api/mstat") { const q = (k: string): number => Number(url.searchParams.get(k) ?? "0"); jsonOut(res, mstat(url.searchParams.get("coin") ?? "BTC", q("left"), q("up"), q("dn"))); return; }
     if (url.pathname === "/api/livestream") {
       res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" });
       const key = url.searchParams.get("key") ?? "BTC|5", slug = url.searchParams.get("slug") ?? "";
